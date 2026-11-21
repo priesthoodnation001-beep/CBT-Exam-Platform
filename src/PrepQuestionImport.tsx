@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { API_BASE } from './apiBase'
 import { parseDocx } from './questionImport'
+import { preparePicture, readDocxContent } from './docxMedia'
+import type { DocxContent } from './docxMedia'
+import { TableEditor } from './QuestionTables'
 import PrepQuestionManager from './PrepQuestionManager'
 import './prep-import.css'
 
 type Props = { token: string; onMessage: (message: string) => void }
 type BankCount = { exam: string; subject: string; questions: number }
-type ImportedQuestion = { exam: string; subject: string; question: string; options: string[]; answer: number; explanation: string; year: number | null }
+type ImportedQuestion = { exam: string; subject: string; question: string; options: string[]; answer: number; explanation: string; year: number | null; pictureId?: string | null; extraPictures?: number; tables?: string[][][] }
 
 const TEMPLATE = 'exam,subject,question,optionA,optionB,optionC,optionD,answer,explanation,year\nJAMB,Mathematics,"What is 2 + 2?",3,4,5,6,B,"Add the two numbers.",2024\n'
 const MAX_FILE_SIZE = 25_000_000
@@ -190,6 +193,46 @@ function parseDocxQuestions(table: string[][], text: string, exam: string, subje
   return parsePdfQuestions(text, exam, subject, defaultYear)
 }
 
+// Word documents with a question table (columns such as Question, A, B, C, D, Answer) are read as a table, as before.
+function looksLikeQuestionSheet(table: string[][]): boolean {
+  const rows = table.map((row) => row.map((cell) => cell.trim())).filter((row) => row.some(Boolean))
+  const headers = rows[0]?.map((header) => header.toLowerCase().replace(/[\s_()-]/g, '')) || []
+  const findColumn = (pattern: RegExp) => headers.findIndex((header) => pattern.test(header))
+  const optionColumns = ['a', 'b', 'c', 'd'].map((letter) => findColumn(new RegExp(`^(?:(?:option|choice|opt)${letter}|${letter})$`)))
+  return findColumn(/^(?:question|questiontext|q)$/) >= 0 && optionColumns.every((column) => column >= 0) && findColumn(/^(?:answer|correctanswer|key|correctoption)$/) >= 0
+}
+
+// In a Word document the reader leaves marks such as ⟦IMG:pic1⟧ and ⟦TBL:0⟧ where a picture or table sat.
+// This moves each mark out of the question's words and attaches the picture and tables to that question.
+const MEDIA_MARK = /⟦(IMG|TBL):([\w-]+)⟧/g
+
+function attachDocxMedia(questions: ImportedQuestion[], tables: string[][][], notes: string[]): ImportedQuestion[] {
+  return questions.map((question, index) => {
+    const pictureIds: string[] = []
+    const tableIds: number[] = []
+    const take = (value: string) => value.replace(MEDIA_MARK, (_mark, kind: string, id: string) => {
+      if (kind === 'IMG') { if (!pictureIds.includes(id)) pictureIds.push(id) } else tableIds.push(Number(id))
+      return ' '
+    })
+    const tidy = (value: string) => value.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim()
+    const questionText = tidy(take(question.question)) // first, so the question's own picture comes before any in the options
+    const options = question.options.map((option, optionIndex) => {
+      const cleaned = tidy(take(option))
+      if (!cleaned && option.trim()) notes.push(`Question ${index + 1}: option ${String.fromCharCode(65 + optionIndex)} is a picture. Options cannot be pictures, so type the text for it.`)
+      return cleaned
+    })
+    return {
+      ...question,
+      question: questionText,
+      options,
+      explanation: tidy(take(question.explanation)),
+      pictureId: pictureIds[0] ?? null,
+      extraPictures: Math.max(0, pictureIds.length - 1),
+      tables: [...new Set(tableIds)].map((id) => tables[id]).filter(Boolean).slice(0, 3),
+    }
+  })
+}
+
 async function request<T>(path: string, token: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API_BASE}/api/creator${path}`, {
     ...options,
@@ -215,6 +258,8 @@ export default function PrepQuestionImport({ token, onMessage }: Props) {
   const [deletingSubject, setDeletingSubject] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState('')
   const [managing, setManaging] = useState<BankCount | null>(null)
+  const [pictures, setPictures] = useState<Record<string, { url: string; blob: Blob }>>({})
+  const [importNotes, setImportNotes] = useState<string[]>([])
 
   async function loadCounts() {
     const result = await request<{ questions: BankCount[] }>('/prep/questions', token)
@@ -248,8 +293,15 @@ export default function PrepQuestionImport({ token, onMessage }: Props) {
     }
   }
 
+  function clearPictures() {
+    Object.values(pictures).forEach((item) => URL.revokeObjectURL(item.url))
+    setPictures({})
+    setImportNotes([])
+  }
+
   async function chooseFile(file?: File) {
     if (!file) return
+    clearPictures()
     setFileName(file.name)
     setQuestions([])
     setPdfPreview(false)
@@ -280,12 +332,39 @@ export default function PrepQuestionImport({ token, onMessage }: Props) {
         setPdfPreview(true)
         setProcessingStatus(`${parsed.length} questions loaded. Review their details and years before importing.`)
       } else if (extension === 'docx') {
-        const document = await parseDocx(await file.arrayBuffer())
-        const parsed = parseDocxQuestions(document.table, document.text, pdfExam, pdfSubject.trim(), defaultYear)
+        const buffer = await file.arrayBuffer()
+        const document = await parseDocx(buffer)
+        let parsed: ImportedQuestion[]
+        const notes: string[] = []
+        const ready: Record<string, { url: string; blob: Blob }> = {}
+        let content: DocxContent | null = null
+        if (!looksLikeQuestionSheet(document.table)) {
+          // questions written as text: also look for the pictures and tables that sit between them
+          try { content = await readDocxContent(buffer) } catch { content = null }
+        }
+        if (content) {
+          parsed = attachDocxMedia(parsePdfQuestions(content.text, pdfExam, pdfSubject.trim(), defaultYear), content.tables, notes)
+          notes.push(...content.warnings)
+          for (const id of new Set(parsed.map((question) => question.pictureId).filter((value): value is string => !!value))) {
+            try {
+              const blob = await preparePicture(content.pictures[id])
+              ready[id] = { url: URL.createObjectURL(blob), blob }
+            } catch {
+              notes.push('A picture in the document could not be prepared, so it was left out. Add it later from Manage by year.')
+              parsed = parsed.map((question) => (question.pictureId === id ? { ...question, pictureId: null } : question))
+            }
+          }
+        } else {
+          parsed = parseDocxQuestions(document.table, document.text, pdfExam, pdfSubject.trim(), defaultYear)
+        }
         if (parsed.length > 500) throw new Error('Import up to 500 questions at a time. Split this document into smaller files.')
+        setPictures(ready)
+        setImportNotes(notes)
         setQuestions(parsed)
         setPdfPreview(true)
-        setProcessingStatus(`${parsed.length} questions extracted. Check every field and answer before importing.`)
+        const withPictures = parsed.filter((question) => question.pictureId).length
+        const withTables = parsed.filter((question) => question.tables?.length).length
+        setProcessingStatus(`${parsed.length} questions extracted${withPictures ? `, ${withPictures} with a picture` : ''}${withTables ? `, ${withTables} with a table` : ''}. Check every field and answer before importing.`)
       } else {
         await extractPdf(file)
       }
@@ -376,14 +455,24 @@ export default function PrepQuestionImport({ token, onMessage }: Props) {
   }, new Map<string, number>()).entries()]
 
   async function importQuestions() {
-    const body = JSON.stringify({ questions })
-    if (new Blob([body]).size > 900_000) {
-      setError('This import is too large to upload at once. Split the question bank into smaller files.')
-      return
-    }
     setBusy(true)
     setError('')
     try {
+      // pictures found in the Word file are saved first; each question then points to its saved picture
+      const saved: Record<string, string> = {}
+      for (const id of new Set(questions.map((question) => question.pictureId).filter((value): value is string => !!value))) {
+        const picture = pictures[id]
+        if (!picture) continue
+        const upload = await fetch(`${API_BASE}/api/creator/prep/diagrams`, { method: 'POST', headers: { 'Content-Type': picture.blob.type, Authorization: `Bearer ${token}` }, body: picture.blob })
+        const uploaded = await upload.json().catch(() => ({}))
+        if (!upload.ok) throw new Error(uploaded.error || 'Could not save a picture from the document.')
+        saved[id] = String(uploaded.image)
+      }
+      const body = JSON.stringify({ questions: questions.map(({ pictureId, extraPictures, ...question }) => ({ ...question, image: pictureId ? saved[pictureId] ?? null : null })) })
+      if (new Blob([body]).size > 900_000) {
+        setError('This import is too large to upload at once. Split the question bank into smaller files.')
+        return
+      }
       const result = await request<{ inserted: number; skipped: number }>('/prep/questions/import', token, {
         method: 'POST',
         body,
@@ -391,6 +480,7 @@ export default function PrepQuestionImport({ token, onMessage }: Props) {
       setQuestions([])
       setFileName('')
       setPdfPreview(false)
+      clearPictures()
       if (inputRef.current) inputRef.current.value = ''
       await loadCounts()
       onMessage(`${result.inserted} question${result.inserted === 1 ? '' : 's'} imported${result.skipped ? `; ${result.skipped} duplicate${result.skipped === 1 ? '' : 's'} skipped` : ''}.`)
@@ -440,6 +530,7 @@ export default function PrepQuestionImport({ token, onMessage }: Props) {
           {fileName && <small>{fileName}</small>}
         </label>
         {processingStatus && <p className="pqi-processing" role="status">{processingStatus}</p>}
+        {importNotes.length > 0 && <div className="pqi-processing" role="status">{importNotes.map((note, noteIndex) => <p key={noteIndex} style={{ margin: '4px 0' }}>{note}</p>)}</div>}
         {questions.length > 0 && pdfPreview && !error && (
           <div className="pqi-pdf-preview">
             <div className="pqi-preview-heading"><strong>{questions.length.toLocaleString()} questions loaded for review</strong><span>Verify each question’s exam and subject, text, all four options, and correct answer before importing.</span><div className="pqi-group-list">{questionGroups.map(([group, count]) => { const [groupExam, groupSubject] = group.split('\u0000'); return <span key={group}>{groupExam || 'Exam needed'} · {groupSubject || 'Subject needed'} <b>{count}</b></span> })}</div></div>
@@ -451,6 +542,15 @@ export default function PrepQuestionImport({ token, onMessage }: Props) {
                 </div><label>Correct answer<select value={question.answer} onChange={(event) => updatePdfQuestion(index, { answer: Number(event.target.value) })} required><option value={-1}>Choose answer</option>{question.options.map((_option, optionIndex) => <option key={optionIndex} value={optionIndex}>{String.fromCharCode(65 + optionIndex)}</option>)}</select></label></div>
                 <label>Question text<textarea value={question.question} maxLength={5000} rows={3} onChange={(event) => updatePdfQuestion(index, { question: event.target.value })} required /></label>
                 <div className="pqi-option-edit-grid">{question.options.map((option, optionIndex) => <label key={optionIndex}>Option {String.fromCharCode(65 + optionIndex)}<input value={option} maxLength={1000} onChange={(event) => updatePdfOption(index, optionIndex, event.target.value)} required /></label>)}</div>
+                {question.pictureId && pictures[question.pictureId] && (
+                  <div style={{ display: 'grid', gap: 6, margin: '6px 0' }}>
+                    <strong>Picture found in the document</strong>
+                    <img src={pictures[question.pictureId].url} alt="Picture found for this question" style={{ maxWidth: 260, maxHeight: 220, background: '#fff', border: '1px solid rgba(128,128,128,0.35)', borderRadius: 8, padding: 4 }} />
+                    {(question.extraPictures ?? 0) > 0 && <small>This question had {question.extraPictures} more picture{question.extraPictures === 1 ? '' : 's'} in the document. Only the first is attached, because each question carries one picture.</small>}
+                    <button className="cx-btn" type="button" style={{ width: 'fit-content' }} onClick={() => updatePdfQuestion(index, { pictureId: null })}>Remove this picture</button>
+                  </div>
+                )}
+                <TableEditor tables={question.tables ?? []} onChange={(tables) => updatePdfQuestion(index, { tables })} />
                 <label>Question year (optional)<input type="number" min="1950" max={new Date().getFullYear() + 1} value={question.year ?? ''} onChange={(event) => updateQuestionYear(index, event.target.value)} placeholder="e.g. 2024" /></label>
                 <label>Explanation (optional)<textarea value={question.explanation} maxLength={5000} rows={2} onChange={(event) => updatePdfQuestion(index, { explanation: event.target.value })} /></label>
               </article>

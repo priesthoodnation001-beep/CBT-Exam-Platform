@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { API_BASE } from './apiBase'
+import { QuestionTables, TableEditor } from './QuestionTables'
 import './prep-manager.css'
 
 type Props = { token: string; exam: string; subject: string; onClose: () => void; onChanged: () => void; onMessage: (message: string) => void }
 type YearCount = { year: number | null; questions: number }
-type ManagedQuestion = { id: string; question: string; options: string[]; answer: number; explanation: string | null; year: number | null; image: string | null }
-type Draft = { question: string; options: string[]; answer: number; explanation: string; year: string }
+type ManagedQuestion = { id: string; question: string; options: string[]; answer: number; explanation: string | null; year: number | null; image: string | null; tables: string[][][] }
+type Draft = { question: string; options: string[]; answer: number; explanation: string; year: string; tables: string[][][] }
 
 async function request<T>(path: string, token: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API_BASE}/api/creator${path}`, {
@@ -106,7 +107,7 @@ export default function PrepQuestionManager({ token, exam, subject, onClose, onC
   function startEdit(item: ManagedQuestion) {
     setError('')
     setEditingId(item.id)
-    setDraft({ question: item.question, options: [0, 1, 2, 3].map((index) => item.options[index] ?? ''), answer: item.answer, explanation: item.explanation ?? '', year: item.year === null ? '' : String(item.year) })
+    setDraft({ question: item.question, options: [0, 1, 2, 3].map((index) => item.options[index] ?? ''), answer: item.answer, explanation: item.explanation ?? '', year: item.year === null ? '' : String(item.year), tables: item.tables ?? [] })
   }
 
   async function saveEdit(item: ManagedQuestion) {
@@ -116,7 +117,7 @@ export default function PrepQuestionManager({ token, exam, subject, onClose, onC
     try {
       await request<unknown>(`/prep/questions/${item.id}`, token, {
         method: 'PATCH',
-        body: JSON.stringify({ question: draft.question, options: draft.options, answer: draft.answer, explanation: draft.explanation, year: draft.year.trim() ? Number(draft.year) : null }),
+        body: JSON.stringify({ question: draft.question, options: draft.options, answer: draft.answer, explanation: draft.explanation, year: draft.year.trim() ? Number(draft.year) : null, tables: draft.tables }),
       })
       setEditingId(null)
       setDraft(null)
@@ -234,6 +235,7 @@ export default function PrepQuestionManager({ token, exam, subject, onClose, onC
                         </label>
                         <label>Explanation (optional)<textarea rows={2} value={draft.explanation} onChange={(event) => setDraft({ ...draft, explanation: event.target.value })} /></label>
                         <label>Year<input type="number" min="1950" max={new Date().getFullYear() + 1} value={draft.year} onChange={(event) => setDraft({ ...draft, year: event.target.value })} placeholder="e.g. 2015" /></label>
+                        <TableEditor tables={draft.tables} onChange={(tables) => setDraft({ ...draft, tables })} />
                         <div className="pqm-actions">
                           <button className="cx-btn" type="button" disabled={busy} onClick={() => void saveEdit(q)}>{busy ? 'Saving...' : 'Save'}</button>
                           <button className="cx-btn" type="button" disabled={busy} onClick={() => { setEditingId(null); setDraft(null) }}>Cancel</button>
@@ -243,6 +245,7 @@ export default function PrepQuestionManager({ token, exam, subject, onClose, onC
                       <>
                         <p className="pqm-text"><b>{index + 1}.</b> {q.question}</p>
                         {q.image && <img className="pqm-diagram" src={diagramUrl(q.image)} alt="Diagram for this question" loading="lazy" />}
+                        <QuestionTables tables={q.tables} />
                         <ol className="pqm-options" type="A">
                           {q.options.map((option, optionIndex) => <li key={optionIndex} className={optionIndex === q.answer ? 'pqm-correct' : ''}>{option}</li>)}
                         </ol>

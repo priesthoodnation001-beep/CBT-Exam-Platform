@@ -1,3 +1,4 @@
+import { QuestionTables } from './QuestionTables'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Capacitor } from '@capacitor/core'
@@ -14,7 +15,7 @@ type ExamFees = Record<Exam, number>
 type SubjectYear = { year: number | null; questions: number }
 type Subject = { subject: string; questions: number; years: SubjectYear[] }
 type CatalogItem = { exam: Exam; subjects: Subject[] }
-type Question = { id: string; text: string; options: string[]; explanation: string | null; year: number | null; image?: string | null }
+type Question = { id: string; text: string; options: string[]; explanation: string | null; year: number | null; image?: string | null; tables?: string[][][] }
 type ReviewQuestion = Question & { answer: number; selected: number | null }
 type Attempt = { id: string; exam: Exam; subject: string; score: number; total: number; createdAt: string }
 type Result = Attempt & { review: ReviewQuestion[] }
@@ -613,6 +614,7 @@ export default function PrepPlatform() {
             {question && <>
               <div className="ex-question" role="heading" aria-level={2}><QuestionContent content={question.text} /></div>
               <QuestionDiagram image={question.image} />
+              <QuestionTables tables={question.tables} />
               {question.year && <span className="prep-year">Past question · {question.year}</span>}
               <div className="ex-options" role="radiogroup" aria-label="Choose one answer">
                 {question.options.map((option, index) => (
@@ -708,6 +710,7 @@ export default function PrepPlatform() {
                 <div className="prep-review-heading"><strong>Question {index + 1}</strong><span>{item.selected === item.answer ? 'Correct' : 'Review this answer'}</span></div>
                 <div className="prep-review-question"><QuestionContent content={item.text} /></div>
                 <QuestionDiagram image={item.image} />
+                <QuestionTables tables={item.tables} />
                 <p><b>Your answer:</b> {item.selected === null ? 'Not answered' : `${String.fromCharCode(65 + item.selected)}. ${item.options[item.selected]}`}</p>
                 <p><b>Correct answer:</b> {String.fromCharCode(65 + item.answer)}. {item.options[item.answer]}</p>
                 {item.explanation && <p className="prep-explanation"><b>Explanation:</b> {item.explanation}</p>}
