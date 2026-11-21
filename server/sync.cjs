@@ -8,16 +8,89 @@
 //  - Clock differences between the two computers are corrected using the skew passed to applyChanges.
 
 const crypto = require('crypto')
+const fs = require('fs')
+const path = require('path')
 
 const SYNCED_ROLES = "('Admin', 'Teacher', 'Student')"
 const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 const MAX_ROWS = 50000
+const DIAGRAM_FILE = /^[0-9a-f-]{36}\.(png|jpg|webp|gif)$/
+const FILE_BUDGET = 6 * 1024 * 1024 // most picture bytes carried in one direction in one sync; the rest follow on the next sync
 
-module.exports = function createSync({ rows, exec, persist }) {
+module.exports = function createSync({ rows, exec, persist, diagramDir = () => '' }) {
   // The credit balance is the sum of the credit history. Both sides keep the same history, so both show the same number.
   const text = (value, max = 5000) => String(value ?? '').slice(0, max)
   const number = (value, fallback = 0) => (Number.isFinite(Number(value)) ? Number(value) : fallback)
   const list = (value) => (Array.isArray(value) ? value.slice(0, MAX_ROWS) : [])
+
+
+  // ---- Pictures on school exam questions: the rows travel as data, the picture files travel as base64 ----
+  const imageNames = (value) => {
+    try {
+      const names = JSON.parse(value || '[]')
+      return Array.isArray(names) ? names.filter((name) => typeof name === 'string' && DIAGRAM_FILE.test(name)) : []
+    } catch { return [] }
+  }
+  const looksLikePicture = (buffer) => buffer.length > 12 && (
+    (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) ||
+    (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) ||
+    buffer.toString('ascii', 0, 4) === 'GIF8' ||
+    (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP'))
+
+  // Reads the picture files for these names (only ones this computer has), stopping at the size budget.
+  function readPictureFiles(names) {
+    const dir = diagramDir()
+    const files = {}
+    let used = 0
+    if (!dir) return files
+    for (const name of new Set(names)) {
+      if (!DIAGRAM_FILE.test(name)) continue
+      try {
+        const buffer = fs.readFileSync(path.join(dir, name))
+        if (used + buffer.length > FILE_BUDGET) continue
+        files[name] = buffer.toString('base64')
+        used += buffer.length
+      } catch { /* this computer does not have it */ }
+    }
+    return files
+  }
+
+  // Pictures this computer's questions point to but that are not saved here yet (asked for from the other side).
+  function missingImageNames(schoolId) {
+    const dir = diagramDir()
+    if (!dir) return []
+    const missing = new Set()
+    for (const row of rows("SELECT images FROM questions WHERE school_id = ? AND images IS NOT NULL AND images != ''", [schoolId])) {
+      for (const name of imageNames(row.images)) if (!fs.existsSync(path.join(dir, name))) missing.add(name)
+      if (missing.size >= 300) break
+    }
+    return [...missing]
+  }
+
+  // Pictures the other side asked for, limited to ones that belong to this school's questions.
+  function collectWantedFiles(schoolId, wanted) {
+    const asked = Array.isArray(wanted) ? wanted.filter((name) => typeof name === 'string' && DIAGRAM_FILE.test(name)).slice(0, 300) : []
+    if (!asked.length) return {}
+    const mine = new Set()
+    for (const row of rows("SELECT images FROM questions WHERE school_id = ? AND images IS NOT NULL AND images != ''", [schoolId])) imageNames(row.images).forEach((name) => mine.add(name))
+    return readPictureFiles(asked.filter((name) => mine.has(name)))
+  }
+
+  // Saves picture files that arrived from the other side (never overwrites, only real pictures, 4 MB each).
+  function applyPictureFiles(files) {
+    const dir = diagramDir()
+    if (!dir || !files || typeof files !== 'object') return
+    for (const [name, data] of Object.entries(files).slice(0, 300)) {
+      if (!DIAGRAM_FILE.test(name) || typeof data !== 'string') continue
+      try {
+        if (fs.existsSync(path.join(dir, name))) continue
+        const buffer = Buffer.from(data, 'base64')
+        if (buffer.length > 4 * 1024 * 1024 || !looksLikePicture(buffer)) continue
+        fs.mkdirSync(dir, { recursive: true })
+        fs.writeFileSync(path.join(dir, name), buffer)
+      } catch { /* a picture that cannot be saved just stays missing until the next sync */ }
+    }
+  }
 
   // Adds updated_at columns, the tombstone table and the triggers that keep updated_at fresh.
   function migrate() {
@@ -30,6 +103,9 @@ module.exports = function createSync({ rows, exec, persist }) {
     }
     exec("UPDATE subject_settings SET status = 'approved' WHERE approved = 1 AND status = 'pending'")
     try { exec('ALTER TABLE exams ADD COLUMN class_section TEXT') } catch { /* column already exists */ }
+    try { exec('ALTER TABLE exams ADD COLUMN shuffle INTEGER NOT NULL DEFAULT 0') } catch { /* column already exists */ }
+    try { exec('ALTER TABLE exams ADD COLUMN student_ids TEXT') } catch { /* column already exists */ }
+    try { exec('ALTER TABLE questions ADD COLUMN images TEXT') } catch { /* column already exists */ }
     try { exec('ALTER TABLE submissions ADD COLUMN time_spent INTEGER') } catch { /* column already exists */ }
     exec('CREATE TABLE IF NOT EXISTS tombstones (school_id TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, deleted_at TEXT NOT NULL, PRIMARY KEY (school_id, kind, key))')
     const where = { users: 'id = NEW.id', exams: 'id = NEW.id', questions: 'id = NEW.id', subject_settings: 'school_id = NEW.school_id AND subject = NEW.subject' }
@@ -49,17 +125,20 @@ module.exports = function createSync({ rows, exec, persist }) {
   // "at or after" (not strictly after) so a change made in the same millisecond as the last sync is never missed.
   function collectChanges(schoolId, since) {
     const after = since || ''
-    return {
+    const changes = {
       users: rows(`SELECT id, role, name, username, password_hash AS passwordHash, student_id AS studentId, class_section AS classSection, deleted, updated_at AS updatedAt FROM users WHERE school_id = ? AND role IN ${SYNCED_ROLES} AND updated_at >= ?`, [schoolId, after]),
-      exams: rows('SELECT id, title, subject, date, time, duration, questions, status, class_section AS classSection, updated_at AS updatedAt FROM exams WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
+      exams: rows('SELECT id, title, subject, date, time, duration, questions, status, class_section AS classSection, shuffle, student_ids AS studentIds, updated_at AS updatedAt FROM exams WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
       subjects: rows('SELECT subject, duration, approved, approved_at AS approvedAt, status, rejection_reason AS rejectionReason, review_comment AS reviewComment, submitted_by AS submittedBy, updated_at AS updatedAt FROM subject_settings WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
-      questions: rows('SELECT id, exam_id AS examId, subject, text, options, answer, created_at AS createdAt, updated_at AS updatedAt FROM questions WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
+      questions: rows('SELECT id, exam_id AS examId, subject, text, options, answer, images, created_at AS createdAt, updated_at AS updatedAt FROM questions WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
       ledger: rows('SELECT id, change, reason, reference, created_at AS createdAt FROM credit_ledger WHERE school_id = ? AND created_at >= ?', [schoolId, after]),
       lastSeen: rows('SELECT user_id AS userId, seen_at AS seenAt FROM last_seen WHERE school_id = ? AND seen_at >= ?', [schoolId, after]),
       drafts: rows('SELECT id, user_id AS userId, subject, duration, data, updated_at AS updatedAt FROM question_drafts WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
       submissions: rows('SELECT id, exam_id AS examId, student_id AS studentId, score, total, time_spent AS timeSpent, submitted_at AS submittedAt FROM submissions WHERE school_id = ? AND submitted_at >= ?', [schoolId, after]),
       tombstones: rows('SELECT kind, key, deleted_at AS deletedAt FROM tombstones WHERE school_id = ? AND deleted_at >= ?', [schoolId, after])
     }
+    // the picture files for the changed questions go along with them
+    changes.files = readPictureFiles(changes.questions.flatMap((question) => imageNames(question.images)))
+    return changes
   }
 
   function count(changes) {
@@ -81,6 +160,7 @@ module.exports = function createSync({ rows, exec, persist }) {
       return Boolean(row && row.deleted_at >= updatedAt)
     }
 
+    applyPictureFiles(incoming?.files)
     exec('BEGIN')
     try {
       // 1. deletions first, so deleted things are not brought back by older copies in the same batch
@@ -140,16 +220,19 @@ module.exports = function createSync({ rows, exec, persist }) {
       for (const exam of list(incoming?.exams)) {
         const updatedAt = shift(exam.updatedAt)
         if (!updatedAt || !text(exam.id, 100) || !text(exam.title, 300)) { stats.skipped += 1; continue }
-        const existing = rows('SELECT updated_at FROM exams WHERE id = ? AND school_id = ?', [exam.id, schoolId]).at(0)
+        const existing = rows('SELECT updated_at, shuffle, student_ids FROM exams WHERE id = ? AND school_id = ?', [exam.id, schoolId]).at(0)
         if (existing) {
           if (updatedAt > existing.updated_at) {
-            exec('UPDATE exams SET title = ?, subject = ?, date = ?, time = ?, duration = ?, questions = ?, status = ?, class_section = ?, updated_at = ? WHERE id = ? AND school_id = ?', [text(exam.title, 300), text(exam.subject, 100), text(exam.date, 50), text(exam.time, 50), number(exam.duration, 90), number(exam.questions), text(exam.status, 30), text(exam.classSection, 200), updatedAt, exam.id, schoolId])
+            // an older copy of the app does not send shuffle or the picked students: keep what is saved here rather than erase it
+            const shuffle = exam.shuffle === undefined ? Number(existing.shuffle) || 0 : (Number(exam.shuffle) === 1 ? 1 : 0)
+            const studentIds = exam.studentIds === undefined ? existing.student_ids : (exam.studentIds ? text(exam.studentIds, 20000) : null)
+            exec('UPDATE exams SET title = ?, subject = ?, date = ?, time = ?, duration = ?, questions = ?, status = ?, class_section = ?, shuffle = ?, student_ids = ?, updated_at = ? WHERE id = ? AND school_id = ?', [text(exam.title, 300), text(exam.subject, 100), text(exam.date, 50), text(exam.time, 50), number(exam.duration, 90), number(exam.questions), text(exam.status, 30), text(exam.classSection, 1000), shuffle, studentIds, updatedAt, exam.id, schoolId])
             stats.applied += 1
           } else stats.skipped += 1
           continue
         }
         if (tombstoneAfter('exam', exam.id, updatedAt)) { stats.skipped += 1; continue }
-        exec('INSERT INTO exams (id, school_id, title, subject, date, time, duration, questions, status, class_section, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [exam.id, schoolId, text(exam.title, 300), text(exam.subject, 100), text(exam.date, 50), text(exam.time, 50), number(exam.duration, 90), number(exam.questions), text(exam.status, 30), text(exam.classSection, 200), updatedAt])
+        exec('INSERT INTO exams (id, school_id, title, subject, date, time, duration, questions, status, class_section, shuffle, student_ids, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [exam.id, schoolId, text(exam.title, 300), text(exam.subject, 100), text(exam.date, 50), text(exam.time, 50), number(exam.duration, 90), number(exam.questions), text(exam.status, 30), text(exam.classSection, 1000), Number(exam.shuffle) === 1 ? 1 : 0, exam.studentIds ? text(exam.studentIds, 20000) : null, updatedAt])
         stats.applied += 1
       }
 
@@ -184,17 +267,20 @@ module.exports = function createSync({ rows, exec, persist }) {
         let validOptions = false
         try { validOptions = Array.isArray(JSON.parse(options)) && JSON.parse(options).length === 4 } catch { /* not valid */ }
         if (!updatedAt || !text(question.id, 100) || !text(question.text, 2000) || !validOptions) { stats.skipped += 1; continue }
-        const existing = rows('SELECT updated_at FROM questions WHERE id = ? AND school_id = ?', [question.id, schoolId]).at(0)
+        const existing = rows('SELECT updated_at, images FROM questions WHERE id = ? AND school_id = ?', [question.id, schoolId]).at(0)
+        const pictures = JSON.stringify(imageNames(question.images))
+        const savedPictures = pictures === '[]' ? null : pictures
         const examId = question.examId ? text(question.examId, 100) : null
         if (existing) {
           if (updatedAt > existing.updated_at) {
-            exec('UPDATE questions SET exam_id = ?, subject = ?, text = ?, options = ?, answer = ?, updated_at = ? WHERE id = ? AND school_id = ?', [examId, text(question.subject, 100), text(question.text, 2000), options, number(question.answer), updatedAt, question.id, schoolId])
+            // an older copy of the app does not send pictures: keep the ones saved here
+            exec('UPDATE questions SET exam_id = ?, subject = ?, text = ?, options = ?, answer = ?, images = ?, updated_at = ? WHERE id = ? AND school_id = ?', [examId, text(question.subject, 100), text(question.text, 2000), options, number(question.answer), question.images === undefined ? existing.images : savedPictures, updatedAt, question.id, schoolId])
             stats.applied += 1
           } else stats.skipped += 1
           continue
         }
         if (tombstoneAfter('question', question.id, updatedAt) || (examId && tombstoneAfter('exam', examId, updatedAt)) || tombstoneAfter('subject', text(question.subject, 100), updatedAt)) { stats.skipped += 1; continue }
-        exec('INSERT INTO questions (id, school_id, exam_id, subject, text, options, answer, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [question.id, schoolId, examId, text(question.subject, 100), text(question.text, 2000), options, number(question.answer), number(question.createdAt, Date.now()), updatedAt])
+        exec('INSERT INTO questions (id, school_id, exam_id, subject, text, options, answer, created_at, images, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [question.id, schoolId, examId, text(question.subject, 100), text(question.text, 2000), options, number(question.answer), number(question.createdAt, Date.now()), savedPictures, updatedAt])
         stats.applied += 1
       }
 
@@ -263,5 +349,5 @@ module.exports = function createSync({ rows, exec, persist }) {
     return stats
   }
 
-  return { migrate, recordTombstone, collectChanges, applyChanges, count }
+  return { migrate, recordTombstone, collectChanges, applyChanges, count, missingImageNames, collectWantedFiles }
 }

@@ -1411,10 +1411,13 @@ app.post('/api/sync', authenticate, requireRole('Admin'), (request, response) =>
     const stats = sync.applyChanges(schoolId, request.body?.changes, skew, { ledger: 'usage-only' })
     const serverTime = new Date().toISOString()
     const changes = sync.collectChanges(schoolId, String(request.body?.serverCursor || ''))
+    // pictures the school computer asked for (it is missing them), and a list of the ones this website is missing
+    changes.files = { ...changes.files, ...sync.collectWantedFiles(schoolId, request.body?.wantFiles) }
     response.json({
       serverTime,
       changes,
       stats,
+      wantFiles: sync.missingImageNames(schoolId),
       school: { ...rows('SELECT name, slug FROM schools WHERE id = ?', [schoolId]).at(0), creditPriceKobo: currentCreditPriceKobo() }
     })
   } catch (error) {
@@ -1481,10 +1484,14 @@ async function syncSchool(schoolId) {
   if (!token) return { error: 'Link your online account first.', status: 409 }
   const started = new Date().toISOString()
   const outgoing = sync.collectChanges(schoolId, getSetting(schoolId, 'last_push'))
+  // pictures the website said it is missing are sent along too (it asks again on every sync until it has them all)
+  let websiteWants = []
+  try { websiteWants = JSON.parse(getSetting(schoolId, 'want_files') || '[]') } catch { /* none */ }
+  outgoing.files = { ...outgoing.files, ...sync.collectWantedFiles(schoolId, websiteWants) }
   const result = await onlineFetch('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ clientTime: started, serverCursor: getSetting(schoolId, 'server_cursor'), changes: outgoing })
+    body: JSON.stringify({ clientTime: started, serverCursor: getSetting(schoolId, 'server_cursor'), changes: outgoing, wantFiles: sync.missingImageNames(schoolId) })
   })
   if (result.status === 401) { dropSettings(schoolId); return { error: 'Your online sign-in expired. Sign in again with internet to reconnect.', status: 409 } }
   if (!result.ok || !result.body?.serverTime) return { error: result.body?.error || 'The website could not sync right now.', status: 502 }
@@ -1504,6 +1511,7 @@ async function syncSchool(schoolId) {
     }
   }
   putSetting(schoolId, 'last_push', started)
+  putSetting(schoolId, 'want_files', JSON.stringify(Array.isArray(result.body.wantFiles) ? result.body.wantFiles.slice(0, 300) : []))
   putSetting(schoolId, 'server_cursor', result.body.serverTime)
   putSetting(schoolId, 'last_sync_done', new Date().toISOString())
   return { sent: sync.count(outgoing), received: stats.applied, conflicts: stats.conflicts + Number(result.body.stats?.conflicts || 0) }
@@ -2166,9 +2174,9 @@ app.post('/api/prep/practice', prepAuth, requirePrepExamPayment, (request, respo
     [id, request.prepUser.id, exam, subject, JSON.stringify(questionIds), startedAt, startedAt + durationMinutes * 60_000]
   )
   const questions = rows(
-    `SELECT id, question AS text, options, explanation, year, image FROM prep_questions WHERE id IN (${questionIds.map(() => '?').join(',')})`,
+    `SELECT id, question AS text, options, explanation, year, image, tables FROM prep_questions WHERE id IN (${questionIds.map(() => '?').join(',')})`,
     questionIds
-  ).map((item) => ({ ...item, options: JSON.parse(item.options) }))
+  ).map((item) => ({ ...item, options: JSON.parse(item.options), tables: parseQuestionTables(item.tables) }))
   const byId = new Map(questions.map((item) => [item.id, item]))
   response.status(201).json({ practiceId: id, startedAt, expiresAt: startedAt + durationMinutes * 60_000, questions: questionIds.map((questionId) => byId.get(questionId)) })
 })
@@ -2184,7 +2192,7 @@ app.post('/api/prep/practice/:id/submit', prepAuth, requirePrepExamPaymentForSub
     return response.status(400).json({ error: 'One or more selected answers are invalid.' })
   }
   const questions = rows(
-    `SELECT id, question AS text, options, answer, explanation, year, image FROM prep_questions WHERE id IN (${ids.map(() => '?').join(',')})`,
+    `SELECT id, question AS text, options, answer, explanation, year, image, tables FROM prep_questions WHERE id IN (${ids.map(() => '?').join(',')})`,
     ids
   )
   if (questions.length !== ids.length) return response.status(409).json({ error: 'Some questions in this practice session are no longer available.' })
@@ -2209,7 +2217,8 @@ app.post('/api/prep/practice/:id/submit', prepAuth, requirePrepExamPaymentForSub
     selected: Number.isInteger(answers[question.id]) ? answers[question.id] : null,
     explanation: question.explanation,
     year: question.year,
-    image: question.image || null
+    image: question.image || null,
+    tables: parseQuestionTables(question.tables)
   }))
   response.json({ id: attemptId, exam: practice.exam, subject: practice.subject, score, total: questions.length, createdAt: completedAt, review })
 })
@@ -2572,9 +2581,9 @@ app.get('/api/creator/prep/questions/list', creatorAuth, (request, response) => 
   const filter = prepYearFilter(request.query.year)
   if (!scope || !filter) return response.status(400).json({ error: 'Choose a valid exam, subject and year.' })
   const questions = rows(
-    `SELECT id, question, options, answer, explanation, year, image FROM prep_questions WHERE active = 1 AND exam = ? AND subject = ? AND ${filter.sql} ORDER BY created_at, rowid`,
+    `SELECT id, question, options, answer, explanation, year, image, tables FROM prep_questions WHERE active = 1 AND exam = ? AND subject = ? AND ${filter.sql} ORDER BY created_at, rowid`,
     [scope.exam, scope.subject, ...filter.params]
-  ).map((item) => ({ ...item, options: parsePrepOptions(item.options) }))
+  ).map((item) => ({ ...item, options: parsePrepOptions(item.options), tables: parseQuestionTables(item.tables) }))
   response.json({ questions })
 })
 
@@ -2600,7 +2609,7 @@ app.delete('/api/creator/prep/questions/year', creatorAuth, (request, response) 
 })
 
 app.patch('/api/creator/prep/questions/:id', creatorAuth, (request, response) => {
-  const current = rows('SELECT id, exam, subject FROM prep_questions WHERE id = ? AND active = 1', [request.params.id]).at(0)
+  const current = rows('SELECT id, exam, subject, tables FROM prep_questions WHERE id = ? AND active = 1', [request.params.id]).at(0)
   if (!current) return response.status(404).json({ error: 'Question not found.' })
   const question = String(request.body?.question || '').trim()
   const options = request.body?.options
@@ -2616,7 +2625,10 @@ app.patch('/api/creator/prep/questions/:id', creatorAuth, (request, response) =>
   if (year !== null && (!Number.isInteger(year) || year < 1950 || year > new Date().getFullYear() + 1)) return response.status(400).json({ error: 'The year is invalid.' })
   const duplicate = rows('SELECT id FROM prep_questions WHERE active = 1 AND exam = ? AND subject = ? AND id <> ? AND question = ? COLLATE NOCASE', [current.exam, current.subject, current.id, question]).length > 0
   if (duplicate) return response.status(409).json({ error: 'Another question in this subject already has the same text.' })
-  db.run('UPDATE prep_questions SET question = ?, options = ?, answer = ?, explanation = ?, year = ? WHERE id = ?', [question, JSON.stringify(options.map((option) => option.trim())), answer, explanation || null, year, current.id])
+  // tables: when the app sends a list it replaces the old one; when it sends none the old tables stay
+  const newTables = Array.isArray(request.body?.tables) ? cleanQuestionTables(request.body.tables) : null
+  const savedTables = newTables === null ? current.tables : (newTables.length ? JSON.stringify(newTables) : null)
+  db.run('UPDATE prep_questions SET question = ?, options = ?, answer = ?, explanation = ?, year = ?, tables = ? WHERE id = ?', [question, JSON.stringify(options.map((option) => option.trim())), answer, explanation || null, year, savedTables, current.id])
   persist()
   creatorLog('Edited prep question', `${current.exam} · ${current.subject}`)
   response.json({ saved: true })
@@ -2630,6 +2642,30 @@ app.delete('/api/creator/prep/questions/:id', creatorAuth, (request, response) =
   creatorLog('Deleted prep question', `${current.exam} · ${current.subject}`)
   response.json({ deleted: true })
 })
+
+// ---------- Tables inside prep questions (for example a data table copied from a Word document) ----------
+// A question can carry up to 3 small tables; each table is a list of rows, each row a list of cell texts.
+function cleanQuestionTables(input) {
+  if (!Array.isArray(input)) return []
+  const tables = []
+  for (const table of input.slice(0, 3)) {
+    if (!Array.isArray(table)) continue
+    const rowsOut = table.slice(0, 40).map((row) => (Array.isArray(row) ? row.slice(0, 10).map((cell) => String(cell ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)) : []))
+    const width = Math.max(0, ...rowsOut.map((row) => row.length))
+    const padded = rowsOut.map((row) => [...row, ...Array(width - row.length).fill('')]).filter((row) => row.some(Boolean))
+    if (padded.length && width) tables.push(padded)
+  }
+  return tables
+}
+
+function parseQuestionTables(value) {
+  try {
+    const parsed = JSON.parse(value || '[]')
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
 
 // ---------- Diagrams (pictures) on prep questions ----------
 // Pictures are saved as files in the data folder (the same folder as the database), so they survive redeploys.
@@ -2664,6 +2700,17 @@ app.get(['/api/prep/diagrams/:file', '/api/diagrams/:file'], (request, response)
 })
 
 app.post('/api/diagrams', authenticate, requireRole('Teacher'), express.raw({ type: 'image/*', limit: '4mb' }), (request, response) => {
+  const buffer = request.body
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return response.status(400).json({ error: 'Choose a picture file (PNG, JPG, WEBP or GIF).' })
+  const extension = diagramExtension(buffer)
+  if (!extension) return response.status(400).json({ error: 'That file is not a PNG, JPG, WEBP or GIF picture.' })
+  fs.mkdirSync(DIAGRAM_DIR, { recursive: true })
+  const name = `${crypto.randomUUID()}.${extension}`
+  fs.writeFileSync(path.join(DIAGRAM_DIR, name), buffer)
+  response.json({ image: name })
+})
+
+app.post('/api/creator/prep/diagrams', creatorAuth, express.raw({ type: 'image/*', limit: '4mb' }), (request, response) => {
   const buffer = request.body
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) return response.status(400).json({ error: 'Choose a picture file (PNG, JPG, WEBP or GIF).' })
   const extension = diagramExtension(buffer)
@@ -2730,7 +2777,9 @@ app.post('/api/creator/prep/questions/import', creatorAuth, (request, response) 
     const key = `${exam}\u0000${subject.toLowerCase()}\u0000${question.toLowerCase()}`
     if (seen.has(key)) errors.push(`Row ${rowNumber}: duplicate question in this upload.`)
     seen.add(key)
-    prepared.push({ exam, subject, question, options, answer, explanation, year })
+    const imageName = typeof item?.image === 'string' && DIAGRAM_FILE.test(item.image) && fs.existsSync(path.join(DIAGRAM_DIR, item.image)) ? item.image : null
+    const tables = cleanQuestionTables(item?.tables)
+    prepared.push({ exam, subject, question, options, answer, explanation, year, image: imageName, tables: tables.length ? JSON.stringify(tables) : null })
   })
   if (errors.length) return response.status(400).json({ error: errors.slice(0, 30).join(' '), invalidRows: errors.length })
 
@@ -2743,8 +2792,8 @@ app.post('/api/creator/prep/questions/import', creatorAuth, (request, response) 
       const duplicate = rows('SELECT id FROM prep_questions WHERE active = 1 AND exam = ? AND subject = ? COLLATE NOCASE AND question = ? COLLATE NOCASE', [item.exam, item.subject, item.question]).length > 0
       if (duplicate) { skipped += 1; continue }
       db.run(
-        'INSERT INTO prep_questions (id, exam, subject, question, options, answer, explanation, year, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [crypto.randomUUID(), item.exam, item.subject, item.question, JSON.stringify(item.options.map((option) => option.trim())), item.answer, item.explanation || null, item.year, now]
+        'INSERT INTO prep_questions (id, exam, subject, question, options, answer, explanation, year, created_at, image, tables) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [crypto.randomUUID(), item.exam, item.subject, item.question, JSON.stringify(item.options.map((option) => option.trim())), item.answer, item.explanation || null, item.year, now, item.image, item.tables]
       )
       inserted += 1
     }
@@ -3131,6 +3180,7 @@ async function start() {
   const prepQuestionColumns = rows('PRAGMA table_info(prep_questions)').map((column) => column.name)
   if (!prepQuestionColumns.includes('active')) db.run('ALTER TABLE prep_questions ADD COLUMN active INTEGER NOT NULL DEFAULT 1')
   if (!prepQuestionColumns.includes('image')) db.run('ALTER TABLE prep_questions ADD COLUMN image TEXT')
+  if (!prepQuestionColumns.includes('tables')) db.run('ALTER TABLE prep_questions ADD COLUMN tables TEXT')
   const examColumns = rows('PRAGMA table_info(exams)').map((column) => column.name)
   if (!examColumns.includes('shuffle')) db.run('ALTER TABLE exams ADD COLUMN shuffle INTEGER NOT NULL DEFAULT 0')
   if (!examColumns.includes('student_ids')) db.run('ALTER TABLE exams ADD COLUMN student_ids TEXT')
@@ -3163,7 +3213,7 @@ async function start() {
   }
   db.run("UPDATE subject_settings SET status = CASE WHEN approved = 1 THEN 'approved' ELSE 'pending' END WHERE status IS NULL OR status = ''")
   support = createSupport({ rows, run })
-  sync = createSync({ rows, exec: (sql, values) => db.run(sql, values), persist })
+  sync = createSync({ rows, exec: (sql, values) => db.run(sql, values), persist, diagramDir: () => DIAGRAM_DIR })
   sync.migrate()
   if (!OFFLINE) for (const school of rows('SELECT id FROM schools WHERE id NOT IN (SELECT DISTINCT school_id FROM credit_ledger)')) addCredits(school.id, STARTER_CREDITS, 'Free starter credits')
   db.run('DELETE FROM sessions WHERE expires_at < ?', [Date.now()])

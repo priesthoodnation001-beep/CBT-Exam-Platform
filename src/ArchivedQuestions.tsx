@@ -2,10 +2,13 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { questionContentToHtml } from './question-content'
 import QuestionContent from './QuestionContent'
 import { STUDENT_SECTIONS } from './studentSections'
+import { ClassPicker, StudentPicker } from './ExamSchedule'
+import type { PickableStudent } from './ExamSchedule'
+import { DiagramGallery } from './QuestionDiagrams'
 
-type Question = { id: string; examId?: string; subject: string; text: string; options: string[]; answer?: number; createdAt?: number }
+type Question = { id: string; examId?: string; subject: string; text: string; options: string[]; answer?: number; createdAt?: number; images?: string[] }
 type Exam = { id: string; title: string; subject: string }
-type ScheduleDetails = { title: string; subject: string; date: string; time: string; duration: number; classSection: string; selectedQuestionIds: string[] }
+type ScheduleDetails = { title: string; subject: string; date: string; time: string; duration: number; classSection: string; shuffle: boolean; studentIds: string[]; selectedQuestionIds: string[] }
 type ArchiveGroup = { year: string; months: { key: string; label: string; days: { key: string; label: string; subjects: { subject: string; questions: Question[] }[] }[] }[] }
 
 function escapeHtml(value: string) {
@@ -24,14 +27,17 @@ function tomorrowInputDate() {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
-export default function ArchivedQuestions({ questions, exams, onSchedule, showNotice }: {
+export default function ArchivedQuestions({ questions, exams, students = [], classes = [], onSchedule, showNotice }: {
   questions: Question[]
+  students?: PickableStudent[]
+  classes?: string[]
   exams: Exam[]
   onSchedule: (details: ScheduleDetails) => Promise<boolean>
   showNotice: (message: string) => void
 }) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [scheduleOpen, setScheduleOpen] = useState(false)
+  const availableClasses = Array.from(new Set([...STUDENT_SECTIONS, ...classes]))
   const [scheduling, setScheduling] = useState(false)
   const [scheduleDate] = useState(tomorrowInputDate)
   const examTitles = new Map(exams.map((exam) => [exam.id, exam.title]))
@@ -124,7 +130,9 @@ export default function ArchivedQuestions({ questions, exams, onSchedule, showNo
         date: String(values.get('date') || ''),
         time: String(values.get('time') || ''),
         duration: Number(values.get('duration')),
-        classSection: String(values.get('classSection') || '').trim(),
+        classSection: values.getAll('classSection').map(String).join(', '),
+        shuffle: values.get('shuffle') === 'on',
+        studentIds: values.getAll('studentIds').map(String),
         selectedQuestionIds: selectedQuestions.map((question) => question.id)
       })
       if (created) {
@@ -157,7 +165,9 @@ export default function ArchivedQuestions({ questions, exams, onSchedule, showNo
           <div className="form-grid">
             <label>Exam title<input name="title" required defaultValue={`${selectedSubject} Exam`} /></label>
             <label>Subject<input value={selectedSubject} readOnly /></label>
-            <label>Class taking the exam<select name="classSection" defaultValue=""><option value="">All classes</option>{STUDENT_SECTIONS.map((section) => <option key={section}>{section}</option>)}</select></label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, flexDirection: 'row' }}><input name="shuffle" type="checkbox" style={{ width: 'auto', margin: 0 }} /> Shuffle questions and options for each student</label>
+            <ClassPicker classes={availableClasses} />
+            <StudentPicker students={students} />
             <label>Date<input name="date" type="date" min={tomorrowInputDate()} defaultValue={scheduleDate} required /></label>
             <label>Start time<input name="time" type="time" required /></label>
             <label>Duration (minutes)<input name="duration" type="number" min="1" max="1440" defaultValue="90" required /></label>
@@ -187,6 +197,7 @@ export default function ArchivedQuestions({ questions, exams, onSchedule, showNo
                           <label className="archive-question-select"><input type="checkbox" checked={selectedIds.has(question.id)} onChange={() => toggleQuestion(question.id)} aria-label={`Select question from ${subject}`} /><span>Select for scheduling</span></label>
                           <div className="archive-question-meta"><strong>Saved {question.createdAt ? new Date(question.createdAt).toLocaleDateString() : 'date unknown'}</strong><span>{examTitle ? `Previously scheduled: ${examTitle}` : 'Question bank'}</span></div>
                           <div className="archive-question-text"><QuestionContent content={question.text} /></div>
+                          <DiagramGallery images={question.images} />
                           <ol type="A">{question.options.map((option, optionIndex) => (
                             <li key={`${question.id}-${optionIndex}`} className={question.answer === optionIndex ? 'archive-correct-answer' : ''}>
                               <QuestionContent content={option} />

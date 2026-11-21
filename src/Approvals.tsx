@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
+import { DiagramGallery } from './QuestionDiagrams'
 
-type Question = { id: string; subject: string; text: string; options: string[]; answer?: number }
+type Question = { id: string; subject: string; text: string; options: string[]; answer?: number; images?: string[] }
 type SubjectSetting = { subject: string; duration: number; approved: number; approved_at?: string; status: 'pending' | 'approved' | 'rejected'; rejection_reason?: string; review_comment?: string }
 
 type ReviewAction = 'approve' | 'return'
@@ -67,6 +68,7 @@ export default function Approvals({ subjects, questions, approve, reject, rename
                     <section className="approval-preview-question" key={question.id}>
                       <strong>Question {index + 1}</strong>
                       <p>{question.text}</p>
+                      <DiagramGallery images={question.images} />
                       <ol type="A">{question.options.map((option, optionIndex) => <li className={question.answer === optionIndex ? 'approval-correct-option' : ''} key={optionIndex}>
                         {option}{question.answer === optionIndex ? ' · Correct answer' : ''}
                       </li>)}</ol>

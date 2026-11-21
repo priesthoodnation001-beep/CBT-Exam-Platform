@@ -3,11 +3,28 @@ import type { FormEvent } from 'react'
 import { STUDENT_SECTIONS } from './studentSections'
 
 type Exam = { id: string; title: string; classSection?: string; subject: string; date: string; time: string; duration: number; questions: number; status: 'Scheduled' | 'Draft' | 'Published'; subject_duration: number; subject_approved: number; shuffle?: number; studentIds?: string[] }
-type PickableStudent = { id: string; name: string; studentId: string; classSection: string }
+export type PickableStudent = { id: string; name: string; studentId: string; classSection: string }
 type Props = { exams: Exam[]; students?: PickableStudent[]; classes?: string[]; showForm: boolean; setShowForm: (value: boolean) => void; addExam: (event: FormEvent<HTMLFormElement>) => void; deleteExam: (exam: Exam) => void }
 
+// Tick boxes for the classes taking an exam. Nothing ticked means all classes.
+export function ClassPicker({ classes }: { classes: string[] }) {
+  return (
+    <fieldset style={{ gridColumn: '1 / -1', display: 'grid', gap: 6, border: '1px solid rgba(128,128,128,0.35)', borderRadius: 8, padding: '8px 12px', margin: 0 }}>
+      <legend>Classes taking the exam</legend>
+      <small>Tick one or more classes, for example Science and Arts together. Tick nothing to open the exam to all classes.</small>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 18px' }}>
+        {classes.map((className) => (
+          <label key={className} style={{ display: 'flex', alignItems: 'center', gap: 6, flexDirection: 'row' }}>
+            <input type="checkbox" name="classSection" value={className} style={{ width: 'auto', margin: 0 }} /> {className}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  )
+}
+
 // Lets the admin pick one or more registered students by name or student ID. Picked students are the only ones who can take the exam.
-function StudentPicker({ students }: { students: PickableStudent[] }) {
+export function StudentPicker({ students }: { students: PickableStudent[] }) {
   const [query, setQuery] = useState('')
   const [picked, setPicked] = useState<string[]>([])
   const needle = query.trim().toLowerCase()
@@ -47,17 +64,7 @@ export default function ExamSchedule({ exams, students = [], classes = [], showF
           <div className="form-grid">
             <label>Exam title<input name="title" required placeholder="e.g. English Language 1" /></label>
             <label>Subject<input name="subject" required placeholder="e.g. English" /></label>
-            <fieldset style={{ gridColumn: '1 / -1', display: 'grid', gap: 6, border: '1px solid rgba(128,128,128,0.35)', borderRadius: 8, padding: '8px 12px', margin: 0 }}>
-              <legend>Classes taking the exam</legend>
-              <small>Tick one or more classes, for example Science and Arts together. Tick nothing to open the exam to all classes.</small>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 18px' }}>
-                {availableClasses.map((className) => (
-                  <label key={className} style={{ display: 'flex', alignItems: 'center', gap: 6, flexDirection: 'row' }}>
-                    <input type="checkbox" name="classSection" value={className} style={{ width: 'auto', margin: 0 }} /> {className}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
+            <ClassPicker classes={availableClasses} />
             <label>Date<input name="date" type="date" required /></label>
             <label>Start time<input name="time" type="time" required /></label>
             <label>Duration (minutes)<input name="duration" type="number" min="1" defaultValue="90" required /></label>

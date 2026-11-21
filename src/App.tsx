@@ -402,7 +402,7 @@ function AppInner() {
 
   async function addExam(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const values = new FormData(event.currentTarget); try { await api('/exams', token, { method: 'POST', body: JSON.stringify({ title: values.get('title'), subject: values.get('subject'), date: values.get('date'), time: values.get('time'), duration: values.get('duration'), questions: values.get('questions'), classSection: values.getAll('classSection').map(String).join(', '), shuffle: values.get('shuffle') === 'on', studentIds: values.getAll('studentIds').map(String) }) }); setShowExamForm(false); await refresh(); showNotice('Exam schedule published.') } catch (error) { showNotice(error instanceof Error ? error.message : 'Could not schedule exam.') } }
 
-  async function scheduleArchivedExam(details: { title: string; subject: string; date: string; time: string; duration: number; classSection: string; selectedQuestionIds: string[] }): Promise<boolean> {
+  async function scheduleArchivedExam(details: { title: string; subject: string; date: string; time: string; duration: number; classSection: string; shuffle: boolean; studentIds: string[]; selectedQuestionIds: string[] }): Promise<boolean> {
     try {
       await api('/exams', token, { method: 'POST', body: JSON.stringify({ ...details, questions: details.selectedQuestionIds.length }) })
       await refresh()
@@ -547,7 +547,7 @@ function AppInner() {
             {tab === 'Questions' && isTeacher && <SubjectQuestionWizard questions={data.questions} exams={data.exams} submissions={data.teacherSubjects} token={token} refresh={refresh} showNotice={showNotice} aiReady={data.aiReady} aiRemaining={data.aiRemaining} />}
             {tab === 'My exams' && <ExamList exams={data.exams} student={isStudent} centre={centre} start={(exam) => { beginExam(exam); setSelectedAnswers({}); setSubmitted(false) }} />}
             {tab === 'Approvals' && isAdmin && <Approvals subjects={data.subjects} questions={data.questions} approve={approveSubject} reject={rejectSubject} rename={renameSubject} />}
-            {tab === 'Archived' && isAdmin && <ArchivedQuestions questions={data.questions} exams={data.exams} onSchedule={scheduleArchivedExam} showNotice={showNotice} />}
+            {tab === 'Archived' && isAdmin && <ArchivedQuestions questions={data.questions} exams={data.exams} students={data.users.filter((account) => account.role === 'Student').map((account) => ({ id: account.id, name: account.name, studentId: account.studentId || '', classSection: account.classSection || '' }))} classes={Array.from(new Set(data.users.filter((account) => account.role === 'Student' && account.classSection).map((account) => account.classSection as string)))} onSchedule={scheduleArchivedExam} showNotice={showNotice} />}
             {tab === 'Results' && isAdmin && <Results results={data.results} schoolName={centre} />}
             {tab === 'Billing' && isAdmin && (data.offline ? <OfflineBilling token={token} showNotice={showNotice} refresh={refresh} /> : <Billing token={token} showNotice={showNotice} refresh={refresh} />)}
             {tab === 'Appearance' && isAdmin && <SchoolAppearance color={data.brandColor || '#216445'} onSave={saveSchoolColor} />}
