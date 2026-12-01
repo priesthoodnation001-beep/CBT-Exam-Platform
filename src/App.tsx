@@ -66,7 +66,7 @@ function readRoute(): Route {
   const roleOf = (word: string): Role | null => word === 'admin' ? 'Admin' : word === 'teacher' ? 'Teacher' : word === 'student' ? 'Student' : null
   const [first = '', second = '', third = ''] = parts
   if (first === 'cbt') return second ? { slug: second, role: roleOf(third) } : { slug: '', role: null }
-  if (first === 'sms') return { slug: '', role: null }
+  if (first === 'sms') return { slug: '', role: 'Admin' }
   if (!first || first === 'api' || first === 'assets') return { slug: '', role: null }
   const rootRole = roleOf(first)
   if (rootRole) return { slug: '', role: rootRole }
@@ -76,7 +76,7 @@ function readRoute(): Route {
 function readEntryPage(): EntryPage {
   if (appRole) return 'login'
   const first = window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase()
-  if (first === 'sms') return 'sms'
+  if (first === 'sms') return 'login'
   const route = readRoute()
   return route.slug || route.role ? 'login' : 'home'
 }
@@ -184,8 +184,8 @@ function AppInner() {
   }
 
   function goToProduct(product: 'cbt' | 'sms') {
-    setRoute({ slug: '', role: null })
-    setEntryPage(product === 'cbt' ? 'login' : 'sms')
+    setRoute(product === 'sms' ? { slug: '', role: 'Admin' } : { slug: '', role: null })
+    setEntryPage(product === 'cbt' ? 'login' : 'login')
     setLoginError('')
     if (!Capacitor.isNativePlatform()) window.history.pushState(null, '', preserveAppRole(`/${product}`))
   }

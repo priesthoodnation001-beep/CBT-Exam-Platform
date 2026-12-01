@@ -72,19 +72,19 @@ export default function PublicHome({ onSignIn, onRegister, onSms, onPrep, onHome
           <article className="journey-card journey-sms" aria-labelledby="sms-title">
             <div className="journey-card-top">
               <div className="journey-icon"><JourneyIcon kind="school" /></div>
-              <span className="journey-state upcoming">COMING SOON</span>
+              <span className="journey-state available"><i /> AVAILABLE NOW</span>
             </div>
             <div className="journey-card-copy">
               <p className="journey-card-label">02 / SCHOOL OPERATIONS</p>
               <h2 id="sms-title">School Management<br />System</h2>
-              <p>A dedicated space for the wider work of running a school. We’re preparing this journey for a future release.</p>
+              <p>Manage student records, admission numbers, guardians, classes, statuses, imports, and exports for your school.</p>
             </div>
             <ul className="journey-features">
-              <li><span>◷</span> A home for everyday school operations</li>
-              <li><span>◷</span> Designed to sit alongside the CBT platform</li>
-              <li><span>◷</span> More details will be shared as it develops</li>
+              <li><span>✓</span> Secure, school-specific student records</li>
+              <li><span>✓</span> Bulk CSV imports with row previews</li>
+              <li><span>✓</span> Search, filter, paginate, and export</li>
             </ul>
-            <button className="journey-coming-note journey-coming-link" type="button" onClick={onSms}><span className="journey-coming-dot" /> Learn about the SMS journey <span aria-hidden="true">→</span></button>
+            <button className="journey-primary" type="button" onClick={onSms}>Open SMS <span aria-hidden="true">→</span></button>
           </article>
 
           <article className="journey-card journey-prep" aria-labelledby="prep-title">
