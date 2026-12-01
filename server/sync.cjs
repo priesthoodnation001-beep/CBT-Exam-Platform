@@ -11,7 +11,7 @@ const crypto = require('crypto')
 const fs = require('fs')
 const path = require('path')
 
-const SYNCED_ROLES = "('Admin', 'Teacher', 'Student')"
+const SYNCED_ROLES = "('Admin', 'Teacher', 'Student', 'Principal')"
 const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 const MAX_ROWS = 50000
 const DIAGRAM_FILE = /^[0-9a-f-]{36}\.(png|jpg|webp|gif)$/
@@ -109,6 +109,14 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
     )`)
     exec('CREATE UNIQUE INDEX IF NOT EXISTS student_records_school_admission ON student_records (school_id, admission_number)')
     exec('CREATE INDEX IF NOT EXISTS student_records_school_status ON student_records (school_id, status)')
+    exec('CREATE INDEX IF NOT EXISTS student_records_school_class_status ON student_records (school_id, class_name, section, status)')
+    exec(`CREATE TABLE IF NOT EXISTS sms_dashboard_activity (
+      id TEXT PRIMARY KEY, school_id TEXT NOT NULL, actor_id TEXT NOT NULL, actor_name TEXT NOT NULL,
+      action TEXT NOT NULL, batch_id TEXT NOT NULL DEFAULT '', imported_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      UNIQUE (school_id, action, batch_id)
+    )`)
+    exec('CREATE INDEX IF NOT EXISTS sms_dashboard_activity_school_time ON sms_dashboard_activity (school_id, updated_at)')
     exec(`CREATE TABLE IF NOT EXISTS sms_teacher_assignments (
       id TEXT PRIMARY KEY, school_id TEXT NOT NULL, teacher_id TEXT NOT NULL, class_name TEXT NOT NULL,
       section TEXT NOT NULL, subject TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
@@ -267,6 +275,9 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
     const changes = {
       users: rows(`SELECT id, role, name, username, password_hash AS passwordHash, student_id AS studentId, class_section AS classSection, deleted, updated_at AS updatedAt FROM users WHERE school_id = ? AND role IN ${SYNCED_ROLES} AND updated_at >= ?`, [schoolId, after]),
       studentRecords: rows(`SELECT id, surname, first_name AS firstName, other_names AS otherNames, gender, date_of_birth AS dateOfBirth, admission_number AS admissionNumber, class_name AS className, section, admission_date AS admissionDate, passport_photo AS passportPhoto, guardian_name AS guardianName, guardian_phone AS guardianPhone, guardian_address AS guardianAddress, status, created_at AS createdAt, updated_at AS updatedAt FROM student_records WHERE school_id = ? AND updated_at >= ?`, [schoolId, after]),
+      smsDashboardActivity: rows(`SELECT id, actor_id AS actorId, actor_name AS actorName, action, batch_id AS batchId,
+        imported_count AS importedCount, created_at AS createdAt, updated_at AS updatedAt
+        FROM sms_dashboard_activity WHERE school_id = ? AND updated_at >= ?`, [schoolId, after]),
       smsAssignments: rows(`SELECT id, teacher_id AS teacherId, class_name AS className, section, subject, active, created_at AS createdAt, updated_at AS updatedAt FROM sms_teacher_assignments WHERE school_id = ? AND updated_at >= ?`, [schoolId, after]),
       smsAttendance: rows(`SELECT id, student_id AS studentId, attendance_date AS attendanceDate, academic_year AS academicYear, term, class_name AS className, section, status, marked_by AS markedBy, created_at AS createdAt, updated_at AS updatedAt FROM sms_attendance WHERE school_id = ? AND updated_at >= ?`, [schoolId, after]),
       smsScores: rows(`SELECT id, student_id AS studentId, academic_year AS academicYear, term, subject, class_name AS className, section, ca_score AS caScore, exam_score AS examScore, entered_by AS enteredBy, created_at AS createdAt, updated_at AS updatedAt FROM sms_scores WHERE school_id = ? AND updated_at >= ?`, [schoolId, after]),
@@ -398,7 +409,7 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
       for (const user of list(incoming?.users)) {
         const updatedAt = shift(user.updatedAt)
         const role = text(user.role, 20)
-        if (!updatedAt || !['Admin', 'Teacher', 'Student'].includes(role) || !text(user.id, 100) || !text(user.name, 200)) { stats.skipped += 1; continue }
+        if (!updatedAt || !['Admin', 'Teacher', 'Student', 'Principal'].includes(role) || !text(user.id, 100) || !text(user.name, 200)) { stats.skipped += 1; continue }
         const existing = rows('SELECT updated_at FROM users WHERE id = ? AND school_id = ?', [user.id, schoolId]).at(0)
         const deleted = number(user.deleted) ? 1 : 0
         const username = role !== 'Student' ? text(user.username, 100) : null
@@ -412,7 +423,7 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
         }
         if (!deleted) {
           const clash = role !== 'Student'
-            ? rows('SELECT id FROM users WHERE school_id = ? AND lower(username) = lower(?) AND deleted = 0', [schoolId, username]).length
+            ? rows('SELECT id FROM users WHERE lower(username) = lower(?) AND deleted = 0', [username]).length
             : rows('SELECT id FROM users WHERE school_id = ? AND student_id = ? AND deleted = 0', [schoolId, studentId]).length
           if (clash) { stats.conflicts += 1; continue }
         }
@@ -438,6 +449,37 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
             [student.id, schoolId, text(student.surname, 100), text(student.firstName, 100), text(student.otherNames, 100), text(student.gender, 20), text(student.dateOfBirth, 20), admissionNumber, text(student.className, 100), text(student.section, 100), text(student.admissionDate, 20), text(student.passportPhoto, 500000), text(student.guardianName, 200), text(student.guardianPhone, 50), text(student.guardianAddress, 500), text(student.status, 20), text(student.createdAt, 50) || updatedAt, updatedAt])
         }
         stats.applied += 1
+      }
+
+      for (const item of list(incoming?.smsDashboardActivity)) {
+        const updatedAt = shift(item.updatedAt)
+        const createdAt = shift(item.createdAt)
+        const id = text(item.id, 100)
+        const actorId = text(item.actorId, 100)
+        const actorName = text(item.actorName, 200).trim()
+        const action = text(item.action, 50)
+        const batchId = text(item.batchId, 100)
+        const importedCount = number(item.importedCount, 0)
+        if (!updatedAt || !createdAt || !id || action !== 'students_imported' || !/^[\w-]{1,100}$/.test(batchId) ||
+            !Number.isInteger(importedCount) || importedCount < 1 || importedCount > 100000 || !actorName ||
+            !rows("SELECT id FROM users WHERE id = ? AND school_id = ? AND role = 'Admin' AND deleted = 0", [actorId, schoolId]).length) {
+          stats.skipped += 1
+          continue
+        }
+        const existing = rows(`SELECT id, imported_count, updated_at FROM sms_dashboard_activity
+          WHERE school_id = ? AND action = ? AND batch_id = ?`, [schoolId, action, batchId]).at(0)
+        if (existing) {
+          if (updatedAt > existing.updated_at || importedCount > Number(existing.imported_count)) {
+            exec(`UPDATE sms_dashboard_activity SET imported_count = MAX(imported_count, ?), updated_at = ?
+              WHERE id = ? AND school_id = ?`, [importedCount, updatedAt, existing.id, schoolId])
+            stats.applied += 1
+          } else stats.skipped += 1
+        } else {
+          exec(`INSERT INTO sms_dashboard_activity (id, school_id, actor_id, actor_name, action, batch_id,
+            imported_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [id, schoolId, actorId, actorName, action, batchId, importedCount, createdAt, updatedAt])
+          stats.applied += 1
+        }
       }
 
       // 4. SMS teacher assignments (inactive rows are retained as soft deletions)
@@ -1030,9 +1072,23 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
         const credits = number(item.credits, -1)
         const generatedBy = text(item.generatedBy, 100)
         const expectedReference = `sms-report-card:${termId}:${studentId}`
+        const run = rows('SELECT class_name AS className, section FROM sms_computation_runs WHERE id = ? AND school_id = ?',
+          [computationId, schoolId]).at(0)
+        const generator = rows('SELECT role FROM users WHERE id = ? AND school_id = ? AND deleted = 0',
+          [generatedBy, schoolId]).at(0)
+        let reportSettings = {}
+        try {
+          reportSettings = JSON.parse(rows('SELECT value FROM settings WHERE key = ?',
+            [`${schoolId}:sms_report_config`]).at(0)?.value || '{}')
+        } catch { reportSettings = {} }
+        const teacherGenerationAllowed = generator?.role === 'Teacher' && reportSettings.allowClassTeacherGeneration === true &&
+          Boolean(run && rows(`SELECT id FROM sms_classes WHERE school_id = ? AND class_name = ?
+            AND CASE WHEN arm = '' THEN 'General' ELSE arm END = ? AND class_teacher_id = ?`,
+          [schoolId, run.className, run.section, generatedBy]).length)
         if (!updatedAt || !id || !ledgerId || !generatedBy || credits < 0 || credits > 10000 ||
             reference !== expectedReference ||
-            !rows("SELECT id FROM users WHERE id = ? AND school_id = ? AND role = 'Admin' AND deleted = 0", [generatedBy, schoolId]).length ||
+            !(generator?.role === 'Admin' || teacherGenerationAllowed) ||
+            !run ||
             !rows('SELECT id FROM sms_computed_results WHERE school_id = ? AND computation_id = ? AND student_id = ?', [schoolId, computationId, studentId]).length ||
             !rows('SELECT id FROM sms_academic_terms WHERE id = ? AND session_id = ? AND school_id = ?', [termId, sessionId, schoolId]).length) {
           stats.skipped += 1

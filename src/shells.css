@@ -5,9 +5,10 @@
 
 .ds-admin { --acc: #c99a2e; --acc-text: #f4d977; --bg: #f6f5f0; --side-a: #1a2a20; --side-b: #0b130f; --btn: #17492a; --head: #14201a; --eyebrow: #8a6410; }
 .ds-teacher { --acc: #5b9bff; --acc-text: #cfe1ff; --bg: #f1f5fb; --side-a: #16315f; --side-b: #0a1b3a; --btn: #2a5ea8; --head: #0b1f45; --eyebrow: #2a5ea8; }
+.ds-principal { --acc: #8dc8ae; --acc-text: #d7f4e4; --bg: #f1f7f4; --side-a: #164b3a; --side-b: #0a261e; --btn: #17684d; --head: #103b2c; --eyebrow: #17684d; }
 
 /* ---------- Admin and Teacher: sidebar layout ---------- */
-.ds-admin, .ds-teacher { display: grid; grid-template-columns: 268px minmax(0, 1fr); background: var(--bg); }
+.ds-admin, .ds-teacher, .ds-principal { display: grid; grid-template-columns: 268px minmax(0, 1fr); background: var(--bg); }
 .ds-side { position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 22px 14px; display: flex; flex-direction: column; gap: 6px; color: #dfe9e2; background: linear-gradient(180deg, var(--side-a), var(--side-b)); }
 .ds-brand { display: flex; align-items: center; gap: 12px; padding: 0 8px 14px; }
 .ds-brand img { width: 44px; height: 44px; border-radius: 12px; flex: none; }
@@ -52,9 +53,9 @@
 .ds-admin .ds-top { border-bottom-color: #ebe5d3; }
 
 /* inside the pages: accent colours that follow the role */
-.ds-admin .primary-button, .ds-teacher .primary-button { background: var(--btn); border-color: var(--btn); color: #fff; }
-.ds-admin .eyebrow, .ds-teacher .eyebrow { color: var(--eyebrow); }
-.ds-admin .intro h1, .ds-teacher .intro h1 { color: var(--head); }
+.ds-admin .primary-button, .ds-teacher .primary-button, .ds-principal .primary-button { background: var(--btn); border-color: var(--btn); color: #fff; }
+.ds-admin .eyebrow, .ds-teacher .eyebrow, .ds-principal .eyebrow { color: var(--eyebrow); }
+.ds-admin .intro h1, .ds-teacher .intro h1, .ds-principal .intro h1 { color: var(--head); }
 
 /* ---------- Student: top bar layout, no sidebar ---------- */
 .ds-student { background: linear-gradient(180deg, #eaf5ee 0%, #f8f6ea 55%, #fbf3dc 100%); }
@@ -84,7 +85,7 @@
 /* ---------- phones and small tablets ---------- */
 .ds-backdrop { display: none; }
 @media (max-width: 900px) {
-  .ds-admin, .ds-teacher { display: block; }
+  .ds-admin, .ds-teacher, .ds-principal { display: block; }
   .ds-side { position: fixed; top: 0; left: 0; bottom: 0; z-index: 70; width: min(290px, 84vw); height: 100%; transform: translateX(-104%); transition: transform 0.22s ease; }
   .ds.open .ds-side { transform: translateX(0); box-shadow: 0 0 44px rgba(0, 0, 0, 0.4); }
   .ds-backdrop { display: block; position: fixed; inset: 0; z-index: 65; background: rgba(8, 18, 12, 0.55); }
@@ -103,7 +104,7 @@
 /* printing results: keep only the page content */
 @media print {
   .ds-side, .ds-top, .ds-sbar, .ds-backdrop { display: none !important; }
-  .ds-admin, .ds-teacher { display: block !important; }
+  .ds-admin, .ds-teacher, .ds-principal { display: block !important; }
   .ds-content, .ds-smain { padding: 0 !important; max-width: none !important; }
 }
 
@@ -116,6 +117,79 @@
 .ds.ds-school-themed {
   --role-accent: var(--school-primary-dark);
   --role-accent-soft: var(--school-soft);
+}
+
+.sms-dashboard { display: grid; gap: 18px; min-width: 0; color: #183127; }
+.sms-dashboard-heading, .sms-dashboard-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.sms-dashboard-heading h1 { margin: 0; font-size: clamp(1.7rem, 3vw, 2.45rem); color: var(--head, #123b2b); }
+.sms-dashboard-heading p { margin: 5px 0 0; color: #64746b; }
+.sms-dashboard-heading .eyebrow { margin: 0 0 5px; font-size: 0.76rem; font-weight: 800; letter-spacing: 0.09em; text-transform: uppercase; }
+.sms-dashboard-filters { display: grid; grid-template-columns: repeat(4, minmax(130px, 1fr)); gap: 12px; padding: 14px; border: 1px solid #dfe8e1; border-radius: 16px; background: #fff; }
+.sms-dashboard-filters label, .sms-dashboard-principal-form label { display: grid; gap: 5px; color: #506257; font-size: 0.84rem; font-weight: 650; }
+.sms-dashboard-filters select, .sms-dashboard-principal-form input { width: 100%; min-width: 0; min-height: 42px; padding: 8px 10px; border: 1px solid #cad7ce; border-radius: 10px; background: #fff; color: #183127; font: inherit; }
+.sms-dashboard-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; }
+.sms-dashboard-kpis article { min-width: 0; display: grid; align-content: center; gap: 5px; min-height: 94px; padding: 16px; border: 1px solid #e0e9e2; border-radius: 16px; background: #fff; box-shadow: 0 4px 14px rgba(20, 54, 37, 0.04); }
+.sms-dashboard-kpis strong { overflow-wrap: anywhere; color: var(--head, #123b2b); font-size: 1.38rem; }
+.sms-dashboard-kpis span { color: #718078; font-size: 0.82rem; }
+.sms-dashboard .panel { min-width: 0; padding: 18px; border: 1px solid #e2e9e3; border-radius: 16px; background: #fff; }
+.sms-dashboard .panel h2 { margin: 0 0 8px; color: #19382a; font-size: 1.12rem; }
+.sms-dashboard .panel h3 { margin: 18px 0 9px; color: #264636; font-size: 0.98rem; }
+.sms-dashboard .panel p { color: #66776c; }
+.sms-dashboard-actions > div { display: flex; flex-wrap: wrap; gap: 9px; }
+.sms-dashboard-checklist ul, .sms-dashboard-activity ul, .sms-dashboard-principals ul { display: grid; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+.sms-dashboard-checklist li { display: flex; align-items: center; gap: 9px; color: #765d35; }
+.sms-dashboard-checklist li span { width: 22px; color: #ad7d28; font-weight: 800; }
+.sms-dashboard-checklist li.is-done { color: #28714e; }
+.sms-dashboard-checklist li.is-done span { color: #28714e; }
+.sms-dashboard-progress-grid, .sms-dashboard-chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.sms-dashboard-progress-list { display: grid; gap: 10px; margin-top: 12px; }
+.sms-dashboard-progress-list article { padding: 12px; border: 1px solid #e4ebe5; border-radius: 12px; }
+.sms-dashboard-progress-list .sms-dashboard-section-heading { color: #244536; font-size: 0.88rem; }
+.sms-dashboard-progress-counts { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.sms-dashboard-progress-counts span, .sms-dashboard-status { display: inline-flex; padding: 4px 8px; border-radius: 999px; background: #f0f3f1; color: #5d6e63; font-size: 0.75rem; text-transform: capitalize; }
+.sms-dashboard-progress-counts .submitted, .sms-dashboard-status.submitted { background: #e4f4e9; color: #216b3c; }
+.sms-dashboard-progress-counts .in-progress, .sms-dashboard-status.in_progress { background: #fff2d6; color: #876119; }
+.sms-dashboard-progress-counts .not-started, .sms-dashboard-status.not_started { background: #edf0f2; color: #68747b; }
+.sms-dashboard-table-wrap { width: 100%; overflow-x: auto; margin-top: 10px; }
+.sms-dashboard-table-wrap table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+.sms-dashboard-table-wrap th, .sms-dashboard-table-wrap td { padding: 10px 9px; border-bottom: 1px solid #e8eee9; text-align: left; vertical-align: top; }
+.sms-dashboard-table-wrap th { color: #607066; background: #f7faf7; font-size: 0.76rem; font-weight: 750; white-space: nowrap; }
+.sms-dashboard-empty { margin: 10px 0 0; padding: 14px; border-radius: 12px; background: #f7faf7; color: #6b7a70; font-size: 0.88rem; }
+.sms-dashboard-chart-grid .panel { min-height: 190px; }
+.sms-dashboard-bars { display: grid; gap: 12px; margin-top: 14px; }
+.sms-dashboard-bar-row { display: grid; grid-template-columns: minmax(65px, 1fr) minmax(80px, 2fr) auto; align-items: center; gap: 10px; color: #495b50; font-size: 0.82rem; }
+.sms-dashboard-bar-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sms-dashboard-bar-track { height: 10px; overflow: hidden; border-radius: 999px; background: #edf2ee; }
+.sms-dashboard-bar-track i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #3a8b61, #83b98a); }
+.sms-dashboard-bar-row strong { color: #274c37; font-size: 0.8rem; white-space: nowrap; }
+.sms-dashboard-student-rank { display: flex; justify-content: space-between; gap: 10px; margin: 7px 0; padding-bottom: 7px; border-bottom: 1px solid #edf1ed; }
+.sms-dashboard-subject-list { display: grid; gap: 7px; }
+.sms-dashboard-subject-list > div { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid #edf1ed; }
+.sms-dashboard-missing { display: grid; gap: 7px; padding-left: 20px; color: #5e6f64; font-size: 0.87rem; }
+.sms-dashboard-activity li, .sms-dashboard-principals li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid #edf1ed; }
+.sms-dashboard-activity li small { flex: none; color: #829087; font-size: 0.73rem; text-align: right; }
+.sms-dashboard-principal-form { display: grid; grid-template-columns: repeat(3, minmax(140px, 1fr)) auto; align-items: end; gap: 10px; margin: 12px 0 18px; }
+.sms-dashboard-principals > p { margin: 0 0 10px; }
+.sms-dashboard-principals > small { display: block; margin-top: 12px; color: #738178; }
+.sms-dashboard-loading { padding: 24px; color: #68786d; }
+
+@media (max-width: 760px) {
+  .sms-dashboard-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sms-dashboard-progress-grid, .sms-dashboard-chart-grid { grid-template-columns: 1fr; }
+  .sms-dashboard-principal-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sms-dashboard-principal-form button { grid-column: 1 / -1; }
+}
+@media (max-width: 480px) {
+  .sms-dashboard-heading, .sms-dashboard-section-heading { align-items: flex-start; flex-direction: column; }
+  .sms-dashboard-heading > button { width: 100%; }
+  .sms-dashboard-filters { grid-template-columns: 1fr; }
+  .sms-dashboard-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sms-dashboard-kpis article { min-height: 80px; padding: 12px; }
+  .sms-dashboard-kpis strong { font-size: 1.08rem; }
+  .sms-dashboard .panel { padding: 14px; }
+  .sms-dashboard-activity li, .sms-dashboard-principals li { align-items: flex-start; flex-direction: column; }
+  .sms-dashboard-activity li small { text-align: left; }
+  .sms-dashboard-principal-form { grid-template-columns: 1fr; }
 }
 
 .sms-workspace { display: grid; gap: 18px; }

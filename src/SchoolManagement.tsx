@@ -4,10 +4,11 @@ import StudentDatabase from './StudentDatabase'
 import SmsSetup, { SetupChecklist } from './SmsSetup'
 import SmsResults from './SmsResults'
 import SmsReports from './SmsReports'
+import SmsDashboard from './SmsDashboard'
 import { API_BASE } from './apiBase'
 
-type Role = 'Admin' | 'Teacher'
-type Page = 'Students' | 'Attendance' | 'Scores' | 'Reports' | 'Setup'
+type Role = 'Admin' | 'Teacher' | 'Principal'
+type Page = 'Dashboard' | 'Students' | 'Attendance' | 'Scores' | 'Reports' | 'Setup'
 type SmsSettings = {
   academicYear: string
   terms: string[]
@@ -37,7 +38,8 @@ export default function SchoolManagement({ token, role, centre, userName, onLogo
   brandColor?: string
   showNotice: (message: string) => void
 }) {
-  const [page, setPage] = useState<Page>(role === 'Admin' ? 'Students' : 'Attendance')
+  const [page, setPage] = useState<Page>('Dashboard')
+  const [studentAction, setStudentAction] = useState<{ id: number; type: 'add' | 'import' } | null>(null)
   const [settings, setSettings] = useState<SmsSettings>({ academicYear: defaultYear(), terms: ['First Term', 'Second Term', 'Third Term'], currentTerm: 'First Term', caWeight: 40, examWeight: 60, gradeBands: [{ grade: 'A', minimum: 80, remark: 'Excellent' }, { grade: 'B', minimum: 70, remark: 'Very good' }, { grade: 'C', minimum: 60, remark: 'Good' }, { grade: 'D', minimum: 50, remark: 'Pass' }, { grade: 'F', minimum: 0, remark: 'Needs improvement' }] })
   const [assignments, setAssignments] = useState<Assignment[]>([])
   const [classes, setClasses] = useState<SmsClass[]>([])
@@ -65,8 +67,9 @@ export default function SchoolManagement({ token, role, centre, userName, onLogo
   }, [request])
 
   useEffect(() => {
+    if (role === 'Principal') return
     void loadWorkspace().catch((error) => showNotice(error instanceof Error ? error.message : 'Could not load school management data.'))
-  }, [loadWorkspace, showNotice])
+  }, [loadWorkspace, role, showNotice])
 
   const classPairs = role === 'Admin' ? classes : assignments.map(({ className, section }) => ({ className, section }))
   const uniqueClasses = [...new Set(classPairs.map((item) => item.className))].sort()
@@ -92,7 +95,18 @@ export default function SchoolManagement({ token, role, centre, userName, onLogo
     finally { setSaving(false) }
   }
 
-  const pages: Page[] = role === 'Admin' ? ['Students', 'Attendance', 'Scores', 'Reports', 'Setup'] : ['Attendance', 'Scores', 'Reports']
+  const dashboardAction = (action: 'addStudent' | 'importStudents' | 'scores' | 'reports' | 'credits' | 'setup') => {
+    if (action === 'addStudent' || action === 'importStudents') {
+      setPage('Students')
+      setStudentAction({ id: Date.now(), type: action === 'addStudent' ? 'add' : 'import' })
+    } else if (action === 'setup') setPage('Setup')
+    else if (action === 'scores') setPage('Scores')
+    else if (action === 'reports') setPage('Reports')
+    else window.location.assign('/admin?tab=Billing')
+  }
+  const pages: Page[] = role === 'Admin'
+    ? ['Dashboard', 'Students', 'Attendance', 'Scores', 'Reports', 'Setup']
+    : role === 'Teacher' ? ['Dashboard', 'Attendance', 'Scores', 'Reports'] : ['Dashboard']
   const setRecord = (id: string, value: string) => {
     setLearners((current) => current.map((learner) => learner.id === id ? { ...learner, attendance: value } : learner))
   }
@@ -104,15 +118,16 @@ export default function SchoolManagement({ token, role, centre, userName, onLogo
   return (
     <DashboardShell role={role} centre={centre} userName={userName} items={pages} tab={page} onTab={(item) => { setPage(item as Page); onMenu(false) }} onLogout={onLogout} menuOpen={menuOpen} onMenu={onMenu} brandColor={brandColor} product="sms">
       <section className="content-wrap sms-workspace">
-        <div className="sms-page-heading"><div><p className="eyebrow">School Management System</p><h1>{page === 'Students' ? 'Student records' : page === 'Setup' ? 'School setup' : page === 'Reports' ? 'Report cards' : page === 'Scores' ? 'Result entry' : 'Daily attendance'}</h1></div></div>
+        {page !== 'Dashboard' && <div className="sms-page-heading"><div><p className="eyebrow">School Management System</p><h1>{page === 'Students' ? 'Student records' : page === 'Setup' ? 'School setup' : page === 'Reports' ? 'Report cards' : page === 'Scores' ? 'Result entry' : 'Daily attendance'}</h1></div></div>}
+        {page === 'Dashboard' && <SmsDashboard token={token} role={role} showNotice={showNotice} onAction={dashboardAction} />}
         {page === 'Students' && role === 'Admin' && <SetupChecklist token={token} onOpen={() => setPage('Setup')} showNotice={showNotice} />}
-        {page === 'Students' && role === 'Admin' && <StudentDatabase token={token} showNotice={showNotice} />}
+        {page === 'Students' && role === 'Admin' && <StudentDatabase token={token} showNotice={showNotice} initialAction={studentAction} />}
         {page === 'Setup' && role === 'Admin' && <SmsSetup token={token} showNotice={showNotice} />}
         {page === 'Attendance' && <section className="panel sms-entry-panel"><h2>Take daily class attendance</h2><div className="sms-record-controls">{rosterControls}<label>Date<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label><button className="secondary-button" type="button" onClick={() => void loadRoster()}>Load class</button></div>
           {learners.length > 0 && <><div className="sms-roster">{learners.map((learner) => <label key={learner.id}><span><strong>{learner.surname}, {learner.firstName} {learner.otherNames}</strong><small>{learner.admissionNumber}</small></span><select value={learner.attendance || ''} onChange={(event) => setRecord(learner.id, event.target.value)}><option value="">Mark attendance</option><option value="present">Present</option><option value="absent">Absent</option><option value="late">Late</option><option value="excused">Excused</option></select></label>)}</div><button className="primary-button" type="button" disabled={saving} onClick={() => void saveAttendance()}>{saving ? 'Saving...' : 'Save attendance'}</button></>}
         </section>}
-        {page === 'Scores' && <SmsResults token={token} role={role} showNotice={showNotice} />}
-        {page === 'Reports' && <SmsReports token={token} role={role} showNotice={showNotice} />}
+        {page === 'Scores' && role !== 'Principal' && <SmsResults token={token} role={role} showNotice={showNotice} />}
+        {page === 'Reports' && role !== 'Principal' && <SmsReports token={token} role={role} showNotice={showNotice} />}
       </section>
     </DashboardShell>
   )

@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import './signin.css'
 import PasswordInput from './PasswordInput'
 
-export type SignInRole = 'Admin' | 'Teacher' | 'Student'
+export type SignInRole = 'Admin' | 'Teacher' | 'Student' | 'Principal'
 
 type Biometric = { available: boolean; saved: boolean; enable: boolean; setEnable: (value: boolean) => void; loading: boolean; onSignIn: () => void }
 
@@ -11,6 +11,7 @@ const ICONS = {
   Student: 'M2 9l10-5 10 5-10 5-10-5z M6 11.5V16c0 1.5 2.7 3 6 3s6-1.5 6-3v-4.5',
   Teacher: 'M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2V5z M4 19a2 2 0 0 1 2-2h12 M9 7h6 M9 11h4',
   Admin: 'M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6l8-3z M9 12l2.2 2.2L15.5 10',
+  Principal: 'M3 20h18 M5 20V8l7-4 7 4v12 M9 11h6 M9 15h6',
   check: 'M5 12.5l4.5 4.5L19 7.5',
   arrow: 'M5 12h14 M13 6l6 6-6 6',
   finger: 'M12 11v4 M8 15v-4a4 4 0 0 1 8 0 M5 15v-4a7 7 0 0 1 14 0v3 M9 20c0-2 .5-3 .5-5 M14.5 20c.5-1.5.5-3 .5-5'
@@ -47,26 +48,39 @@ const COPY: Record<SignInRole, { eyebrow: string; headline: string; lead: string
     title: 'Admin sign-in',
     sub: 'Sign in with your administrator username and password.',
     button: 'Sign in'
+  },
+  Principal: {
+    eyebrow: 'Principal dashboard',
+    headline: 'See how your school is progressing.',
+    lead: 'Review school-wide results, class performance, and grade trends without changing records.',
+    points: ['Compare class performance', 'Review subject averages and pass rates', 'Export dashboard summaries'],
+    title: 'Principal sign-in',
+    sub: 'Use the principal username and password provided by your school administrator.',
+    button: 'Sign in'
   }
 }
 
 const DETAIL: Record<SignInRole, string> = {
   Student: 'Take your exam',
   Teacher: 'Set questions',
-  Admin: 'Manage the school'
+  Admin: 'Manage the school',
+  Principal: 'View school performance'
 }
 
 function Art({ role, schoolName, product = 'cbt' }: { role: SignInRole; schoolName?: string; product?: 'cbt' | 'sms' }) {
   const copy = COPY[role]
   const smsAdmin = product === 'sms' && role === 'Admin'
   const smsTeacher = product === 'sms' && role === 'Teacher'
+  const smsPrincipal = product === 'sms' && role === 'Principal'
   const headline = smsAdmin ? 'Manage your school records.' : smsTeacher ? 'Support your students.' : copy.headline
   const lead = smsAdmin
     ? 'Use your existing school administrator account to manage classes, students, attendance, and reports.'
-    : smsTeacher ? 'Use your existing teacher account to take attendance and enter scores for your assigned classes and subjects.' : copy.lead
+    : smsTeacher ? 'Use your existing teacher account to take attendance and enter scores for your assigned classes and subjects.'
+      : smsPrincipal ? 'Use your principal account to review school-wide performance and export summaries.' : copy.lead
   const points = smsAdmin
     ? ['Manage classes and student records', 'Set assessment and grading rules', 'Review attendance, scores, and report cards']
-    : smsTeacher ? ['Take daily class attendance', 'Enter scores for assigned subjects', 'View student report cards'] : copy.points
+    : smsTeacher ? ['Take daily class attendance', 'Enter scores for assigned subjects', 'View student report cards']
+      : smsPrincipal ? ['Compare class performance', 'Review subject averages and pass rates', 'Export dashboard summaries'] : copy.points
   return (
     <div className="si-art">
       <div className="si-brand"><img src="/logo.svg" alt="" /><span>TIMPRIEST EDU</span></div>
@@ -128,8 +142,9 @@ export function RoleSignIn({ role, schoolName, needSchool, schoolError, loading,
   const copy = COPY[role]
   const smsAdmin = product === 'sms' && role === 'Admin'
   const smsTeacher = product === 'sms' && role === 'Teacher'
+  const smsPrincipal = product === 'sms' && role === 'Principal'
   const [link, setLink] = useState('')
-  const availableRoles = product === 'sms' ? ['Admin', 'Teacher'] as SignInRole[] : ['Student', 'Teacher', 'Admin'] as SignInRole[]
+  const availableRoles = product === 'sms' ? ['Admin', 'Teacher', 'Principal'] as SignInRole[] : ['Student', 'Teacher', 'Admin'] as SignInRole[]
   const others = availableRoles.filter((item) => item !== role)
 
   return (
@@ -138,7 +153,7 @@ export function RoleSignIn({ role, schoolName, needSchool, schoolError, loading,
       <div className="si-panel">
         <div className="si-box">
           <p className="si-eyebrow dark">{schoolName || 'Welcome back'}</p>
-          <h2>{smsAdmin ? 'SMS administrator sign-in' : smsTeacher ? 'SMS teacher sign-in' : copy.title}</h2>
+          <h2>{smsAdmin ? 'SMS administrator sign-in' : smsTeacher ? 'SMS teacher sign-in' : smsPrincipal ? 'SMS principal sign-in' : copy.title}</h2>
           {schoolError ? <p className="si-error">{schoolError}</p> : needSchool ? (
             <form onSubmit={(event) => { event.preventDefault(); onSchoolLink(link) }}>
                 {error && <p className="si-error">{error}</p>}
@@ -148,7 +163,9 @@ export function RoleSignIn({ role, schoolName, needSchool, schoolError, loading,
             </form>
           ) : (
             <>
-              <p className="si-sub">{smsAdmin ? 'Sign in with your existing school administrator username and password.' : smsTeacher ? 'Sign in with your existing teacher username and password.' : copy.sub}</p>
+              <p className="si-sub">{smsAdmin ? 'Sign in with your existing school administrator username and password.'
+                : smsTeacher ? 'Sign in with your existing teacher username and password.'
+                  : smsPrincipal ? 'Sign in with the principal username and password provided by your administrator.' : copy.sub}</p>
               <form onSubmit={onSubmit}>
                 <label>{role === 'Student' ? 'Student ID' : 'Username'}<input name="identifier" placeholder={role === 'Student' ? 'e.g. STUDENT-001' : `Your ${role.toLowerCase()} username`} autoComplete="username" autoFocus required /></label>
                 {role !== 'Student' && <label>Password<PasswordInput name="password" placeholder="Your password" autoComplete="current-password" required /></label>}

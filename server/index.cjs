@@ -668,10 +668,11 @@ app.post('/api/login', async (request, response) => {
   const { role, identifier = '', password = '' } = request.body || {}
   const schoolSlug = request.body?.schoolSlug ? resolveSlug(request.body.schoolSlug) : ''
   const id = String(identifier).trim()
-  if (!['Admin', 'Teacher', 'Student'].includes(role) || !id) return response.status(400).json({ error: 'Enter your sign-in details.' })
+  if (!['Admin', 'Teacher', 'Student', 'Principal'].includes(role) || !id) return response.status(400).json({ error: 'Enter your sign-in details.' })
   const key = `${request.ip}|${id.toLowerCase()}`
   if (tooManyAttempts(key)) return response.status(429).json({ error: 'Too many attempts. Please wait a few minutes and try again.' })
   if (role === 'Student' && !schoolSlug) return response.status(400).json({ error: 'Students must sign in from their school\'s own link.' })
+  if (role === 'Principal' && request.body?.product !== 'sms') return response.status(403).json({ error: 'Principal accounts can only sign in to the School Management System.' })
 
   const lookup = () => {
     const school = schoolSlug ? rows('SELECT id FROM schools WHERE slug = ?', [String(schoolSlug).toLowerCase()]).at(0) : undefined
@@ -775,6 +776,14 @@ app.post('/api/change-password', authenticate, requireRole('Admin', 'Teacher'), 
 
 app.get('/api/data', authenticate, (request, response) => {
   const schoolId = request.user.schoolId
+  if (request.user.role === 'Principal') {
+    const savedBrandColor = getSetting(schoolId, 'brand_color')
+    return response.json({
+      users: [], exams: [], questions: [], results: [], subjects: [], teacherSubjects: [],
+      brandColor: /^#[\da-f]{6}$/i.test(savedBrandColor) ? savedBrandColor.toLowerCase() : '#216445',
+      offline: OFFLINE, examsOpen: false
+    })
+  }
   const isStudent = request.user.role === 'Student'
   if (request.user.role === 'Teacher') {
     const teachers = rows("SELECT id FROM users WHERE school_id = ? AND role = 'Teacher' AND deleted = 0", [schoolId])
@@ -957,6 +966,22 @@ function studentAdmissionFormat(schoolId) {
   return getSetting(schoolId, 'student_admission_format') || '{SCHOOL}-{YEAR}-{SEQ}'
 }
 
+function recordSmsStudentImport(schoolId, actor, batchId, createdAt) {
+  const cleanBatchId = String(batchId || '').trim()
+  if (!/^[\w-]{1,100}$/.test(cleanBatchId)) return
+  const existing = rows(`SELECT id, imported_count FROM sms_dashboard_activity
+    WHERE school_id = ? AND action = 'students_imported' AND batch_id = ?`,
+  [schoolId, cleanBatchId]).at(0)
+  if (existing) {
+    run(`UPDATE sms_dashboard_activity SET imported_count = imported_count + 1, updated_at = ?
+      WHERE id = ? AND school_id = ?`, [createdAt, existing.id, schoolId])
+    return
+  }
+  run(`INSERT INTO sms_dashboard_activity (id, school_id, actor_id, actor_name, action, batch_id,
+    imported_count, created_at, updated_at) VALUES (?, ?, ?, ?, 'students_imported', ?, 1, ?, ?)`,
+  [crypto.randomUUID(), schoolId, actor.id, actor.name || 'School administrator', cleanBatchId, createdAt, createdAt])
+}
+
 function nextAdmissionNumber(schoolId) {
   const school = rows('SELECT name, slug FROM schools WHERE id = ?', [schoolId])[0]
   const schoolCode = String(school?.slug || 'SCH').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'SCH'
@@ -1016,6 +1041,7 @@ app.post('/api/students', authenticate, requireRole('Admin'), (request, response
   run(`INSERT INTO student_records (id, school_id, surname, first_name, other_names, gender, date_of_birth, admission_number, class_name, section, admission_date, passport_photo, guardian_name, guardian_phone, guardian_address, status, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [id, schoolId, value.surname, value.firstName, value.otherNames, value.gender, value.dateOfBirth, admissionNumber, value.className, value.section, value.admissionDate, value.passportPhoto, value.guardianName, value.guardianPhone, value.guardianAddress, value.status, now, now])
+  if (request.body?.importSource === 'bulk') recordSmsStudentImport(schoolId, request.user, request.body.importBatchId, now)
   response.status(201).json({ student: studentPublic(rows('SELECT * FROM student_records WHERE id = ? AND school_id = ?', [id, schoolId])[0]) })
 })
 
@@ -1208,6 +1234,7 @@ function getSmsResultPayload(scope, sheet) {
 function defaultSmsReportSettings() {
   return {
     priceCreditsPerStudent: 1,
+    allowClassTeacherGeneration: false,
     commentBands: [
       { minimum: 70, maximum: 100, teacherComment: 'Excellent work. Keep it up.', principalComment: 'An excellent result.' },
       { minimum: 60, maximum: 69, teacherComment: 'Very good effort. Keep improving.', principalComment: 'A very good performance.' },
@@ -1242,7 +1269,11 @@ function normalizeSmsReportSettings(value) {
     traits.every(Boolean) && new Set(traits.map((trait) => trait.toLowerCase())).size === traits.length
   if (!Number.isSafeInteger(price) || price < 0 || price > 10000 || !validBands ||
       !validTraits(affectiveTraits) || !validTraits(psychomotorTraits)) return null
-  return { priceCreditsPerStudent: price, commentBands, affectiveTraits, psychomotorTraits }
+  return {
+    priceCreditsPerStudent: price,
+    allowClassTeacherGeneration: value.allowClassTeacherGeneration === true,
+    commentBands, affectiveTraits, psychomotorTraits
+  }
 }
 
 function getSmsReportSettings(schoolId) {
@@ -1471,6 +1502,13 @@ function smsReportClassTeacher(schoolId, teacherId, className, section) {
 function canManageSmsReports(request, className, section) {
   return request.user.role === 'Admin' ||
     (request.user.role === 'Teacher' && smsReportClassTeacher(request.user.schoolId, request.user.id, className, section))
+}
+
+function canGenerateSmsReportCards(request, computation) {
+  if (request.user.role === 'Admin') return true
+  const settings = getSmsReportSettings(request.user.schoolId)
+  return request.user.role === 'Teacher' && settings.allowClassTeacherGeneration === true &&
+    smsReportClassTeacher(request.user.schoolId, request.user.id, computation.class_name, computation.section)
 }
 
 function isSmsResultScopePublished(scope) {
@@ -1867,6 +1905,372 @@ app.get('/api/sms/setup', authenticate, requireRole('Admin'), (request, response
   ]
   response.json({ profile, sessions, classes, subjects, classSubjects, assignments, teachers, students, settings, checklist })
 })
+
+app.get('/api/sms/principal-accounts', authenticate, requireRole('Admin'), (request, response) => {
+  const accounts = rows(`SELECT id, name, username FROM users
+    WHERE school_id = ? AND role = 'Principal' AND deleted = 0 ORDER BY name COLLATE NOCASE`,
+  [request.user.schoolId])
+  response.json({ accounts })
+})
+
+app.post('/api/sms/principal-accounts', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const name = String(request.body?.name || '').trim()
+  const username = String(request.body?.username || '').trim()
+  const password = String(request.body?.password || '')
+  if (!name || name.length > 120 || !/^[A-Za-z0-9._-]{3,80}$/.test(username) || password.length < 6 || password.length > 200) {
+    return response.status(400).json({ error: 'Enter a principal name, a username (3–80 letters, numbers, dots, underscores or hyphens), and a password of at least 6 characters.' })
+  }
+  if (rows('SELECT id FROM users WHERE lower(username) = lower(?) AND deleted = 0', [username]).length) {
+    return response.status(409).json({ error: 'That username is already in use.' })
+  }
+  const id = crypto.randomUUID()
+  run(`INSERT INTO users (id, school_id, role, name, username, password_hash, student_id, class_section, deleted, updated_at)
+    VALUES (?, ?, 'Principal', ?, ?, ?, NULL, NULL, 0, ?)`,
+  [id, schoolId, name, username, hashPassword(password), new Date().toISOString()])
+  response.status(201).json({ account: { id, name, username } })
+})
+
+app.delete('/api/sms/principal-accounts/:id', authenticate, requireRole('Admin'), (request, response) => {
+  const account = rows(`SELECT id FROM users
+    WHERE id = ? AND school_id = ? AND role = 'Principal' AND deleted = 0`,
+  [request.params.id, request.user.schoolId]).at(0)
+  if (!account) return response.status(404).json({ error: 'Principal account not found.' })
+  run('UPDATE users SET deleted = 1, updated_at = ? WHERE id = ? AND school_id = ?',
+    [new Date().toISOString(), account.id, request.user.schoolId])
+  run('DELETE FROM sessions WHERE user_id = ?', [account.id])
+  response.sendStatus(204)
+})
+
+app.get('/api/sms/dashboard', authenticate, requireRole('Admin', 'Principal', 'Teacher'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const role = request.user.role
+  const sessions = rows(`SELECT id, name, current FROM sms_academic_sessions
+    WHERE school_id = ? ORDER BY created_at DESC, name DESC`, [schoolId])
+    .map((item) => ({
+      id: item.id, name: item.name, current: Number(item.current) === 1,
+      terms: rows(`SELECT id, name, current FROM sms_academic_terms
+        WHERE school_id = ? AND session_id = ? ORDER BY start_date, created_at`,
+      [schoolId, item.id]).map((term) => ({ id: term.id, name: term.name, current: Number(term.current) === 1 }))
+    }))
+  const classes = role === 'Teacher'
+    ? rows(`SELECT class_name AS className, CASE WHEN arm = '' THEN 'General' ELSE arm END AS section
+        FROM sms_classes WHERE school_id = ? AND class_teacher_id = ?
+      UNION SELECT class_name AS className, section FROM sms_teacher_assignments
+        WHERE school_id = ? AND teacher_id = ? AND active = 1
+      ORDER BY className COLLATE NOCASE, section COLLATE NOCASE`,
+    [schoolId, request.user.id, schoolId, request.user.id])
+    : rows(`SELECT class_name AS className, CASE WHEN arm = '' THEN 'General' ELSE arm END AS section
+        FROM sms_classes WHERE school_id = ?
+      UNION SELECT class_name AS className, section FROM student_records
+        WHERE school_id = ? AND status = 'active'
+      ORDER BY className COLLATE NOCASE, section COLLATE NOCASE`, [schoolId, schoolId])
+  const classTeacherClasses = role === 'Teacher' ? rows(`SELECT class_name AS className,
+      CASE WHEN arm = '' THEN 'General' ELSE arm END AS section
+    FROM sms_classes WHERE school_id = ? AND class_teacher_id = ?
+    ORDER BY class_name COLLATE NOCASE, arm COLLATE NOCASE`, [schoolId, request.user.id]) : []
+  const classKeys = new Set(classes.map((item) => `${item.className}\u0000${item.section}`))
+  const requestedSessionId = String(request.query.sessionId || '')
+  const session = sessions.find((item) => item.id === requestedSessionId) ||
+    (requestedSessionId ? null : sessions.find((item) => item.current) || sessions[0]) || null
+  if (requestedSessionId && !session) return response.status(400).json({ error: 'Choose a session that belongs to this school.' })
+  const requestedTermId = String(request.query.termId || '')
+  const term = session?.terms.find((item) => item.id === requestedTermId) ||
+    (requestedTermId ? null : session?.terms.find((item) => item.current) || session?.terms[0]) || null
+  if (requestedTermId && !term) return response.status(400).json({ error: 'Choose a term in the selected session.' })
+  const requestedClass = String(request.query.className || '').trim()
+  const requestedSection = String(request.query.section || '').trim()
+  const selectedClass = requestedClass
+    ? classes.find((item) => item.className === requestedClass && (!requestedSection || item.section === requestedSection))
+    : null
+  if (requestedClass && !selectedClass) return response.status(403).json({ error: 'That class is not available to your account.' })
+  const classFilter = selectedClass
+    ? { className: selectedClass.className, section: selectedClass.section } : null
+  const progressRows = term && role !== 'Principal' ? rows(`SELECT m.class_name AS className, m.section, m.subject,
+      COALESCE(s.status, 'not_started') AS status
+    FROM sms_class_subjects m
+    LEFT JOIN sms_result_sheets s ON s.school_id = m.school_id AND s.term_id = ?
+      AND s.class_name = m.class_name AND s.section = m.section AND s.subject = m.subject
+    WHERE m.school_id = ?
+    ORDER BY m.class_name COLLATE NOCASE, m.section COLLATE NOCASE, m.subject COLLATE NOCASE`,
+  [term.id, schoolId]).filter((item) => classKeys.has(`${item.className}\u0000${item.section}`) &&
+    (!classFilter || (item.className === classFilter.className && item.section === classFilter.section))) : []
+  const assignmentRows = role === 'Principal' ? [] : rows(`SELECT a.class_name AS className, a.section, a.subject, u.id AS teacherId, u.name AS teacherName
+    FROM sms_teacher_assignments a JOIN users u ON u.id = a.teacher_id AND u.school_id = a.school_id
+    WHERE a.school_id = ? AND a.active = 1 AND u.deleted = 0
+    ORDER BY u.name COLLATE NOCASE`,
+  [schoolId]).filter((item) => classKeys.has(`${item.className}\u0000${item.section}`))
+  const progressMap = new Map()
+  for (const item of progressRows) {
+    const key = `${item.className}\u0000${item.section}`
+    if (!progressMap.has(key)) progressMap.set(key, {
+      className: item.className, section: item.section, subjects: [], notStarted: 0, inProgress: 0, submitted: 0
+    })
+    const row = progressMap.get(key)
+    const teachers = assignmentRows.filter((assignment) => assignment.className === item.className &&
+      assignment.section === item.section && assignment.subject === item.subject)
+    row.subjects.push({ subject: item.subject, status: item.status, teachers })
+    if (item.status === 'submitted') row.submitted += 1
+    else if (item.status === 'in_progress') row.inProgress += 1
+    else row.notStarted += 1
+  }
+  const resultProgress = [...progressMap.values()]
+  const teachersOwing = resultProgress.flatMap((item) => item.subjects
+    .filter((subject) => subject.status !== 'submitted')
+    .flatMap((subject) => (subject.teachers.length ? subject.teachers : [{ name: 'No teacher assigned' }])
+      .map((teacher) => ({ className: item.className, section: item.section, subject: subject.subject,
+        status: subject.status, teacher: teacher.name }))))
+
+  const performance = { available: false, overallAverage: null, passRate: null, studentsScored: 0,
+    gradeDistribution: [], classComparison: [], subjectPerformance: [], bestSubject: null, weakestSubject: null }
+  const performanceRows = term ? rows(`SELECT r.class_name AS className, r.section, r.student_id AS studentId,
+      r.total, r.average, r.class_position AS classPosition, r.result_json AS resultJson,
+      c.id AS computationId, c.subject_stats_json AS subjectStatsJson
+    FROM sms_computed_results r
+    JOIN sms_computation_runs c ON c.id = r.computation_id AND c.school_id = r.school_id
+    WHERE r.school_id = ? AND r.session_id = ? AND r.term_id = ? AND c.status IN ('computed', 'published')
+    ${role === 'Teacher' ? `AND (
+      EXISTS (SELECT 1 FROM sms_classes ct WHERE ct.school_id = r.school_id AND ct.class_name = r.class_name
+        AND CASE WHEN ct.arm = '' THEN 'General' ELSE ct.arm END = r.section AND ct.class_teacher_id = ?)
+      OR EXISTS (SELECT 1 FROM sms_teacher_assignments ta WHERE ta.school_id = r.school_id
+        AND ta.teacher_id = ? AND ta.class_name = r.class_name AND ta.section = r.section AND ta.active = 1)
+    )` : ''}
+    ${classFilter ? 'AND r.class_name = ? AND r.section = ?' : ''}
+    ORDER BY r.class_name COLLATE NOCASE, r.section COLLATE NOCASE, r.class_position`,
+  [schoolId, session?.id || '', term.id, ...(role === 'Teacher' ? [request.user.id, request.user.id] : []),
+    ...(classFilter ? [classFilter.className, classFilter.section] : [])]) : []
+  const gradeCounts = new Map()
+  const classStats = new Map()
+  const subjectStats = new Map()
+  const subjectStatsByClass = new Map()
+  const processedComputations = new Set()
+  const lowestBand = [...getSmsSettings(schoolId).gradeBands].sort((a, b) => a.minimum - b.minimum)[0]
+  let averageSum = 0
+  let averageCount = 0
+  let passCount = 0
+  for (const row of performanceRows) {
+    let result
+    try { result = JSON.parse(row.resultJson || '{}') } catch { result = null }
+    if (Number.isFinite(Number(row.average)) && row.average !== null) {
+      averageSum += Number(row.average)
+      averageCount += 1
+      if (result?.overallGrade && result.overallGrade !== lowestBand?.grade) passCount += 1
+    }
+    if (!result) continue
+    const classKey = `${row.className}\u0000${row.section}`
+    if (!classStats.has(classKey)) classStats.set(classKey, {
+      className: row.className, section: row.section, averageSum: 0, studentsScored: 0, topStudents: []
+    })
+    const classItem = classStats.get(classKey)
+    if (Number.isFinite(Number(row.average)) && row.average !== null) {
+      classItem.averageSum += Number(row.average)
+      classItem.studentsScored += 1
+      const student = result.student || {}
+      classItem.topStudents.push({
+        name: [student.surname, student.firstName, student.otherNames].filter(Boolean).join(' '),
+        admissionNumber: student.admissionNumber || '', average: Number(row.average),
+        position: Number(row.classPosition) || null
+      })
+      if (result.overallGrade) gradeCounts.set(result.overallGrade, (gradeCounts.get(result.overallGrade) || 0) + 1)
+    }
+    if (!processedComputations.has(row.computationId)) {
+      processedComputations.add(row.computationId)
+      let perSubject = {}
+      try { perSubject = JSON.parse(row.subjectStatsJson || '{}') } catch { perSubject = {} }
+      const byClass = new Map()
+      for (const [subject, stats] of Object.entries(perSubject)) {
+        if (!Number.isFinite(Number(stats.average)) || !Number(stats.studentsScored)) continue
+        byClass.set(subject, {
+          average: Number(stats.average), highest: Number(stats.highest), lowest: Number(stats.lowest),
+          studentsScored: Number(stats.studentsScored)
+        })
+        if (!subjectStats.has(subject)) subjectStats.set(subject, { subject, weighted: 0, studentsScored: 0, highest: null, lowest: null })
+        const aggregate = subjectStats.get(subject)
+        aggregate.weighted += Number(stats.average) * Number(stats.studentsScored)
+        aggregate.studentsScored += Number(stats.studentsScored)
+        aggregate.highest = aggregate.highest === null ? Number(stats.highest) : Math.max(aggregate.highest, Number(stats.highest))
+        aggregate.lowest = aggregate.lowest === null ? Number(stats.lowest) : Math.min(aggregate.lowest, Number(stats.lowest))
+      }
+      subjectStatsByClass.set(`${row.className}\u0000${row.section}`, byClass)
+    }
+  }
+  const classComparison = [...classStats.values()].map((item) => ({
+    className: item.className, section: item.section,
+    average: item.studentsScored ? Math.round(item.averageSum / item.studentsScored * 100) / 100 : null,
+    studentsScored: item.studentsScored,
+    topStudents: [...item.topStudents].sort((a, b) => b.average - a.average || (a.position || 9999) - (b.position || 9999)).slice(0, 3),
+    bottomStudents: [...item.topStudents].sort((a, b) => a.average - b.average || (b.position || 0) - (a.position || 0)).slice(0, 3)
+  }))
+  const subjectPerformance = [...subjectStats.values()].map((item) => ({
+    subject: item.subject, average: Math.round(item.weighted / item.studentsScored * 100) / 100,
+    highest: item.highest, lowest: item.lowest, studentsScored: item.studentsScored
+  })).sort((a, b) => b.average - a.average || a.subject.localeCompare(b.subject))
+  performance.available = averageCount > 0
+  performance.overallAverage = averageCount ? Math.round(averageSum / averageCount * 100) / 100 : null
+  performance.passRate = averageCount ? Math.round(passCount / averageCount * 10000) / 100 : null
+  performance.studentsScored = averageCount
+  performance.gradeDistribution = [...gradeCounts.entries()].map(([grade, count]) => ({ grade, count }))
+    .sort((a, b) => a.grade.localeCompare(b.grade))
+  performance.classComparison = classComparison
+  performance.subjectPerformance = subjectPerformance
+  performance.bestSubject = subjectPerformance[0] || null
+  performance.weakestSubject = subjectPerformance.length ? subjectPerformance[subjectPerformance.length - 1] : null
+
+  const result = {
+    role, sessions, classes, selectedSession: session ? { id: session.id, name: session.name } : null,
+    selectedTerm: term ? { id: term.id, name: term.name } : null, selectedClass: classFilter,
+    summary: null, setupChecklist: [], resultProgress, teachersOwing,
+    performance, classTeacher: null, subjectTeacher: null, activity: [], principalAccounts: []
+  }
+  if (role === 'Admin') {
+    const studentCounts = rows(`SELECT class_name AS className, section,
+      COUNT(*) AS totalStudents, SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS activeStudents
+      FROM student_records WHERE school_id = ? GROUP BY class_name, section`,
+    [schoolId])
+    result.summary = {
+      totalStudents: Number(rows('SELECT COUNT(*) AS total FROM student_records WHERE school_id = ?', [schoolId]).at(0)?.total || 0),
+      activeStudents: Number(rows("SELECT COUNT(*) AS total FROM student_records WHERE school_id = ? AND status = 'active'", [schoolId]).at(0)?.total || 0),
+      teachers: Number(rows("SELECT COUNT(*) AS total FROM users WHERE school_id = ? AND role = 'Teacher' AND deleted = 0", [schoolId]).at(0)?.total || 0),
+      creditBalance: creditBalance(schoolId),
+      studentsPerClass: classes.map((item) => {
+        const found = studentCounts.find((count) => count.className === item.className && count.section === item.section)
+        return { ...item, totalStudents: Number(found?.totalStudents || 0), activeStudents: Number(found?.activeStudents || 0) }
+      })
+    }
+    const profile = rows(`SELECT school_name AS schoolName, address, phone, principal_name AS principalName
+      FROM sms_school_profiles WHERE school_id = ?`, [schoolId]).at(0)
+    const classSetup = rows('SELECT class_teacher_id AS classTeacherId FROM sms_classes WHERE school_id = ?', [schoolId])
+    const checklist = [
+      { key: 'profile', label: 'Complete school profile', done: Boolean(profile?.schoolName && profile.address && profile.phone && profile.principalName) },
+      { key: 'academic', label: 'Create a current session and term', done: sessions.some((item) => item.current && item.terms.some((academicTerm) => academicTerm.current)) },
+      { key: 'classes', label: 'Create classes and assign class teachers', done: classSetup.length > 0 && classSetup.every((item) => item.classTeacherId) },
+      { key: 'subjects', label: 'Create subjects and assign them to classes', done: Number(rows('SELECT COUNT(*) AS total FROM sms_subjects WHERE school_id = ?', [schoolId]).at(0)?.total || 0) > 0 &&
+        Number(rows('SELECT COUNT(*) AS total FROM sms_class_subjects WHERE school_id = ?', [schoolId]).at(0)?.total || 0) > 0 },
+      { key: 'teachers', label: 'Assign teachers to class subjects', done: Number(rows('SELECT COUNT(*) AS total FROM sms_teacher_assignments WHERE school_id = ? AND active = 1', [schoolId]).at(0)?.total || 0) > 0 },
+      { key: 'grading', label: 'Review score components and grading scale', done: Boolean(getSetting(schoolId, 'sms_config_updated_at')) }
+    ]
+    result.setupChecklist = checklist
+    result.principalAccounts = rows(`SELECT id, name, username FROM users
+      WHERE school_id = ? AND role = 'Principal' AND deleted = 0 ORDER BY name COLLATE NOCASE`, [schoolId])
+    const activity = []
+    for (const item of rows(`SELECT a.actor_name AS actorName, a.action, a.created_at AS createdAt,
+        s.class_name AS className, s.section, s.subject
+      FROM sms_result_audit a JOIN sms_result_sheets s ON s.id = a.sheet_id AND s.school_id = a.school_id
+      WHERE a.school_id = ? AND a.action IN ('submitted', 'unlocked')
+      ORDER BY a.created_at DESC LIMIT 20`, [schoolId])) {
+      activity.push({ createdAt: item.createdAt, actor: item.actorName,
+        message: item.action === 'submitted' ? `Submitted ${item.subject} results for ${item.className} ${item.section}` :
+          `Unlocked ${item.subject} results for ${item.className} ${item.section}` })
+    }
+    for (const item of rows(`SELECT a.actor_name AS actorName, a.action, a.created_at AS createdAt,
+        c.class_name AS className, c.section
+      FROM sms_report_audit a JOIN sms_computation_runs c ON c.id = a.computation_id AND c.school_id = a.school_id
+      WHERE a.school_id = ? AND a.action IN ('published', 'unlocked', 'computed')
+      ORDER BY a.created_at DESC LIMIT 20`, [schoolId])) {
+      activity.push({ createdAt: item.createdAt, actor: item.actorName,
+        message: item.action === 'published' ? `Published results for ${item.className} ${item.section}` :
+          item.action === 'unlocked' ? `Unlocked results for ${item.className} ${item.section}` :
+            `Computed results for ${item.className} ${item.section}` })
+    }
+    for (const item of rows(`SELECT actor_name AS actorName, imported_count AS importedCount, updated_at AS createdAt
+      FROM sms_dashboard_activity WHERE school_id = ? AND action = 'students_imported'
+      ORDER BY updated_at DESC LIMIT 20`, [schoolId])) {
+      activity.push({ createdAt: item.createdAt, actor: item.actorName, message: `Imported ${item.importedCount} student${Number(item.importedCount) === 1 ? '' : 's'}` })
+    }
+    for (const item of rows(`SELECT u.name AS actorName, COUNT(*) AS generatedCount, MAX(c.generated_at) AS createdAt,
+        r.class_name AS className, r.section
+      FROM sms_report_card_charges c JOIN users u ON u.id = c.generated_by AND u.school_id = c.school_id
+      JOIN sms_computation_runs r ON r.id = c.computation_id AND r.school_id = c.school_id
+      WHERE c.school_id = ? GROUP BY c.generated_by, r.id
+      ORDER BY MAX(c.generated_at) DESC LIMIT 20`, [schoolId])) {
+      activity.push({ createdAt: item.createdAt, actor: item.actorName, message: `Generated ${item.generatedCount} report card${Number(item.generatedCount) === 1 ? '' : 's'} for ${item.className} ${item.section}` })
+    }
+    result.activity = activity.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 20)
+  }
+  if (role === 'Teacher') {
+    const teacherClass = classFilter || classTeacherClasses[0] || null
+    const isClassTeacher = rows(`SELECT id FROM sms_classes WHERE school_id = ? AND class_name = ?
+      AND arm = ? AND class_teacher_id = ?`,
+    [schoolId, teacherClass?.className || '', teacherClass?.section === 'General' ? '' : teacherClass?.section || '', request.user.id]).length > 0
+    if (teacherClass && isClassTeacher) {
+      const roster = rows(`SELECT id, surname, first_name AS firstName, other_names AS otherNames,
+        admission_number AS admissionNumber, status FROM student_records
+        WHERE school_id = ? AND class_name = ? AND section = ? AND status = 'active'
+        ORDER BY surname COLLATE NOCASE, first_name COLLATE NOCASE LIMIT 201`,
+      [schoolId, teacherClass.className, teacherClass.section])
+      const rosterTotal = Number(rows(`SELECT COUNT(*) AS total FROM student_records
+        WHERE school_id = ? AND class_name = ? AND section = ? AND status = 'active'`,
+      [schoolId, teacherClass.className, teacherClass.section]).at(0)?.total || 0)
+      const attendance = term ? rows(`SELECT COUNT(*) AS entries, COUNT(DISTINCT attendance_date) AS days,
+        MAX(attendance_date) AS lastDate FROM sms_attendance
+        WHERE school_id = ? AND class_name = ? AND section = ? AND academic_year = ? AND term = ?`,
+      [schoolId, teacherClass.className, teacherClass.section, session.name, term.name]).at(0) : {}
+      const reportRun = term ? rows(`SELECT id FROM sms_computation_runs WHERE school_id = ? AND session_id = ?
+        AND term_id = ? AND class_name = ? AND section = ?`,
+      [schoolId, session.id, term.id, teacherClass.className, teacherClass.section]).at(0) : null
+      const reportDetails = term ? rows(`SELECT COUNT(*) AS total,
+        SUM(CASE WHEN trim(teacher_comment) != '' THEN 1 ELSE 0 END) AS commented,
+        SUM(CASE WHEN affective_ratings_json != '{}' AND psychomotor_ratings_json != '{}' THEN 1 ELSE 0 END) AS rated
+        FROM sms_report_details WHERE school_id = ? AND term_id = ? AND class_name = ? AND section = ?`,
+      [schoolId, term.id, teacherClass.className, teacherClass.section]).at(0) : {}
+      const missingRows = term ? rows(`SELECT s.id AS studentId, s.surname, s.first_name AS firstName, m.subject
+        FROM student_records s JOIN sms_class_subjects m ON m.school_id = s.school_id
+          AND m.class_name = s.class_name AND m.section = s.section
+        LEFT JOIN sms_result_sheets sh ON sh.school_id = s.school_id AND sh.term_id = ?
+          AND sh.class_name = s.class_name AND sh.section = s.section AND sh.subject = m.subject
+        LEFT JOIN sms_result_entries e ON e.school_id = sh.school_id AND e.sheet_id = sh.id AND e.student_id = s.id
+        WHERE s.school_id = ? AND s.class_name = ? AND s.section = ? AND s.status = 'active'
+          AND (sh.id IS NULL OR e.id IS NULL OR e.status NOT IN ('scored', 'absent', 'exempt'))
+        ORDER BY s.surname COLLATE NOCASE, s.first_name COLLATE NOCASE LIMIT 501`,
+        [term.id, schoolId, teacherClass.className, teacherClass.section]) : []
+      const missingByStudent = new Map()
+      for (const item of missingRows) {
+        const key = item.studentId
+        if (!missingByStudent.has(key)) missingByStudent.set(key, {
+          name: `${item.surname}, ${item.firstName}`, subjects: []
+        })
+        missingByStudent.get(key).subjects.push(item.subject)
+      }
+      const classPerformance = classComparison.find((item) =>
+        item.className === teacherClass.className && item.section === teacherClass.section) || null
+      result.classTeacher = {
+        className: teacherClass.className, section: teacherClass.section,
+        students: roster.slice(0, 200), studentCount: rosterTotal, hasMoreStudents: rosterTotal > 200,
+        progress: resultProgress.find((item) => item.className === teacherClass.className && item.section === teacherClass.section) || null,
+        missingScores: [...missingByStudent.values()].slice(0, 50),
+        hasMoreMissingScores: missingByStudent.size > 50 || missingRows.length > 500,
+        average: classPerformance?.average ?? null, topStudents: classPerformance?.topStudents || [],
+        bottomStudents: classPerformance?.bottomStudents || [],
+        attendance: { entries: Number(attendance.entries || 0), days: Number(attendance.days || 0), lastDate: attendance.lastDate || '' },
+        commentsDone: Number(reportDetails.commented || 0), ratingsDone: Number(reportDetails.rated || 0),
+        reportCardPreviewAvailable: Boolean(reportRun),
+        canGenerateReportCards: getSmsReportSettings(schoolId).allowClassTeacherGeneration === true
+      }
+    }
+    const assignments = assignmentRows.filter((item) =>
+      item.teacherId === request.user.id && (!classFilter ||
+        (item.className === classFilter.className && item.section === classFilter.section)))
+    const sheetStatuses = new Map(progressRows.map((item) => [`${item.className}\u0000${item.section}\u0000${item.subject}`, item.status]))
+    const subjectSummaries = []
+    for (const assignment of assignments) {
+      const stats = subjectStatsByClass.get(`${assignment.className}\u0000${assignment.section}`)?.get(assignment.subject) || null
+      const gradeCountsForSubject = new Map()
+      for (const row of performanceRows.filter((item) => item.className === assignment.className && item.section === assignment.section)) {
+        let value
+        try { value = JSON.parse(row.resultJson || '{}') } catch { value = null }
+        const subjectResult = value?.subjects?.find((item) => item.subject === assignment.subject)
+        if (subjectResult?.grade) gradeCountsForSubject.set(subjectResult.grade, (gradeCountsForSubject.get(subjectResult.grade) || 0) + 1)
+      }
+      subjectSummaries.push({
+        ...assignment, status: sheetStatuses.get(`${assignment.className}\u0000${assignment.section}\u0000${assignment.subject}`) || 'not_started',
+        stats, gradeDistribution: [...gradeCountsForSubject.entries()].map(([grade, count]) => ({ grade, count }))
+      })
+    }
+    result.subjectTeacher = { assignments: subjectSummaries }
+  }
+  response.json(result)
+})
+
 app.get('/api/sms/settings', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
   const schoolId = request.user.schoolId
   const assignments = rows(`SELECT a.id, a.teacher_id AS teacherId, u.name AS teacherName, a.class_name AS className, a.section, a.subject, a.active
@@ -2669,10 +3073,11 @@ app.post('/api/sms/computations/:id/unlock', authenticate, requireRole('Admin'),
   response.json({ unlocked: true, unlockedAt: now })
 })
 
-app.post('/api/sms/computations/:id/report-card-quote', authenticate, requireRole('Admin'), (request, response) => {
+app.post('/api/sms/computations/:id/report-card-quote', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
   const schoolId = request.user.schoolId
   const computation = rows('SELECT * FROM sms_computation_runs WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
   if (!computation) return response.status(404).json({ error: 'Computed results not found.' })
+  if (!canGenerateSmsReportCards(request, computation)) return response.status(403).json({ error: 'Report-card generation is restricted to administrators unless your administrator enables it for class teachers.' })
   const available = rows('SELECT student_id AS studentId FROM sms_computed_results WHERE school_id = ? AND computation_id = ?',
     [schoolId, computation.id]).map((item) => item.studentId)
   const requested = Array.isArray(request.body?.studentIds) ? request.body.studentIds.map(String) : available
@@ -2691,10 +3096,11 @@ app.post('/api/sms/computations/:id/report-card-quote', authenticate, requireRol
   })
 })
 
-app.post('/api/sms/computations/:id/report-cards/generate', authenticate, requireRole('Admin'), (request, response) => {
+app.post('/api/sms/computations/:id/report-cards/generate', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
   const schoolId = request.user.schoolId
   const computation = rows('SELECT * FROM sms_computation_runs WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
   if (!computation) return response.status(404).json({ error: 'Computed results not found.' })
+  if (!canGenerateSmsReportCards(request, computation)) return response.status(403).json({ error: 'Report-card generation is restricted to administrators unless your administrator enables it for class teachers.' })
   const available = rows('SELECT student_id AS studentId FROM sms_computed_results WHERE school_id = ? AND computation_id = ?',
     [schoolId, computation.id]).map((item) => item.studentId)
   const requested = Array.isArray(request.body?.studentIds) ? request.body.studentIds.map(String) : available
@@ -5103,6 +5509,14 @@ async function start() {
   )`)
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS student_records_school_admission ON student_records (school_id, admission_number)')
   db.run('CREATE INDEX IF NOT EXISTS student_records_school_status ON student_records (school_id, status)')
+  db.run('CREATE INDEX IF NOT EXISTS student_records_school_class_status ON student_records (school_id, class_name, section, status)')
+  db.run(`CREATE TABLE IF NOT EXISTS sms_dashboard_activity (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, actor_id TEXT NOT NULL, actor_name TEXT NOT NULL,
+    action TEXT NOT NULL, batch_id TEXT NOT NULL DEFAULT '', imported_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (school_id, action, batch_id)
+  )`)
+  db.run('CREATE INDEX IF NOT EXISTS sms_dashboard_activity_school_time ON sms_dashboard_activity (school_id, updated_at)')
   db.run(`CREATE TABLE IF NOT EXISTS sms_teacher_assignments (
     id TEXT PRIMARY KEY, school_id TEXT NOT NULL, teacher_id TEXT NOT NULL, class_name TEXT NOT NULL,
     section TEXT NOT NULL, subject TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,

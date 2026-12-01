@@ -3,7 +3,7 @@ import StudentCsvImport from './StudentCsvImport'
 import PasswordInput from './PasswordInput'
 import { STUDENT_SECTIONS } from './studentSections'
 
-type Role = 'Admin' | 'Teacher' | 'Student'
+type Role = 'Admin' | 'Teacher' | 'Student' | 'Principal'
 type Account = { id: string; role: Role; name: string; username?: string; studentId?: string; classSection?: string }
 type AccountRole = 'Teacher' | 'Student'
 type Props = { accounts: Account[]; token: string | null; selectedRole: AccountRole | null; onSelectRole: (role: AccountRole) => void; showForm: boolean; setShowForm: (value: boolean) => void; addAccount: (event: FormEvent<HTMLFormElement>) => void; updateAccount: (account: Account, values: { name: string; username: string; password: string; studentId: string; classSection: string }) => Promise<boolean>; deleteAccount: (account: Account) => void; refresh: () => Promise<void>; showNotice: (message: string) => void }

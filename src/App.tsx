@@ -28,10 +28,10 @@ import PasswordInput from './PasswordInput'
 import SchoolManagement from './SchoolManagement'
 import { SmsResultInvitation } from './SmsResults'
 
-type Role = 'Admin' | 'Teacher' | 'Student'
+type Role = 'Admin' | 'Teacher' | 'Student' | 'Principal'
 type EntryPage = 'home' | 'login' | 'register'
 type Tab = 'Overview' | 'Accounts' | 'Teachers' | 'Students' | 'Schedule' | 'Approvals' | 'Archived' | 'Questions' | 'My exams' | 'Results' | 'Billing' | 'Appearance' | 'Profile'
-const roleValue = (value: string | null | undefined): Role | null => value?.toLowerCase() === 'admin' ? 'Admin' : value?.toLowerCase() === 'teacher' ? 'Teacher' : value?.toLowerCase() === 'student' ? 'Student' : null
+const roleValue = (value: string | null | undefined): Role | null => value?.toLowerCase() === 'admin' ? 'Admin' : value?.toLowerCase() === 'teacher' ? 'Teacher' : value?.toLowerCase() === 'student' ? 'Student' : value?.toLowerCase() === 'principal' ? 'Principal' : null
 const appRole: Role | null = roleValue(new URLSearchParams(window.location.search).get('appRole')) || roleValue(import.meta.env.VITE_APP_ROLE)
 type Account = { id: string; role: Role; name: string; username?: string; studentId?: string; classSection?: string; schoolName?: string; schoolSlug?: string }
 type Exam = { id: string; title: string; classSection?: string; subject: string; date: string; time: string; duration: number; questions: number; status: 'Scheduled' | 'Draft' | 'Published'; subject_duration: number; subject_approved: number; taken?: number; shuffle?: number; studentIds?: string[] }
@@ -64,7 +64,7 @@ type Route = { slug: string; role: Role | null }
 // /admin, /teacher     -> sign-in pages that do not need a school link
 function readRoute(): Route {
   const parts = window.location.pathname.split('/').filter(Boolean).map((part) => { try { return decodeURIComponent(part).toLowerCase() } catch { return part.toLowerCase() } })
-  const roleOf = (word: string): Role | null => word === 'admin' ? 'Admin' : word === 'teacher' ? 'Teacher' : word === 'student' ? 'Student' : null
+  const roleOf = (word: string): Role | null => word === 'admin' ? 'Admin' : word === 'teacher' ? 'Teacher' : word === 'student' ? 'Student' : word === 'principal' ? 'Principal' : null
   const [first = '', second = '', third = ''] = parts
   if (first === 'cbt') return second ? { slug: second, role: roleOf(third) } : { slug: '', role: null }
   if (first === 'sms') return { slug: '', role: roleOf(second) || 'Admin' }
@@ -130,9 +130,10 @@ function AppInner() {
   const [data, setData] = useState<Data>(emptyData)
   const [loginRole, setLoginRole] = useState<Role>(route.role || appRole || 'Admin')
   const [loginError, setLoginError] = useState('')
-  const [tab, setTab] = useState<Tab>(() => new URLSearchParams(window.location.search).has('reference')
-    ? 'Billing'
-    : 'Overview')
+  const [tab, setTab] = useState<Tab>(() => {
+    const params = new URLSearchParams(window.location.search)
+    return params.has('reference') || params.get('tab')?.toLowerCase() === 'billing' ? 'Billing' : 'Overview'
+  })
   const [notice, setNotice] = useState('')
   const lastReviewStatuses = useRef<Map<string, { status: string; rejection_reason?: string; review_comment?: string }> | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -226,7 +227,7 @@ function AppInner() {
         const result = await api<{ user: Account }>('/me', stored)
         if (!active) return
         setSession(result.user)
-        const loaded = await api<Data>('/data', stored)
+        const loaded = result.user.role === 'Principal' ? emptyData : await api<Data>('/data', stored)
         if (!active) return
         setToken(stored); setSession(result.user); setData(loaded)
         showSchoolAddress(result.user.schoolSlug, result.user.role)
@@ -278,21 +279,25 @@ function AppInner() {
     return () => { active = false }
   }, [biometricServer])
 
-  const refresh = async (activeToken = token) => { if (!activeToken) return; setData(await api<Data>('/data', activeToken)) }
+  const refresh = async (activeToken = token) => {
+    if (!activeToken) return
+    if (session?.role === 'Principal') { setData(emptyData); return }
+    setData(await api<Data>('/data', activeToken))
+  }
   const saveSchoolColor = async (color: string) => {
     const result = await api<{ brandColor: string }>('/school/appearance', token, { method: 'PUT', body: JSON.stringify({ color }) })
     setData((current) => ({ ...current, brandColor: result.brandColor }))
     showNotice('School color saved and applied across the school dashboards.')
   }
   useEffect(() => {
-    if (!token || activeExam) return
+    if (!token || activeExam || session?.role === 'Principal') return
     const syncData = async () => {
       try { setData(await api<Data>('/data', token)) }
       catch (error) { console.error('Automatic dashboard data refresh failed.', error) }
     }
     const interval = window.setInterval(() => void syncData(), 15000)
     return () => window.clearInterval(interval)
-  }, [token, activeExam])
+  }, [token, activeExam, session?.role])
   const showNotice = useCallback((message: string) => { setNotice(message); window.setTimeout(() => setNotice(''), 3000) }, [])
   useEffect(() => {
     if (session?.role !== 'Teacher') { lastReviewStatuses.current = null; return }
@@ -358,7 +363,8 @@ function AppInner() {
         } catch { showNotice('Sign-in succeeded, but fingerprint setup was cancelled or failed.') }
       }
       startSession(result)
-      await refresh(result.token)
+      if (result.user.role !== 'Principal') await refresh(result.token)
+      else setData(emptyData)
     } catch (error) { setLoginError(error instanceof Error ? error.message : 'Unable to sign in.') } finally { setLoading(false) }
   }
 
@@ -370,7 +376,8 @@ function AppInner() {
       const product = window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms' ? 'sms' : 'cbt'
       const result = await api<{ token: string; user: Account }>('/login', null, { method: 'POST', body: JSON.stringify({ role: loginRole, identifier: credentials.username, password: credentials.password, schoolSlug, product }) })
       startSession(result)
-      await refresh(result.token)
+      if (result.user.role !== 'Principal') await refresh(result.token)
+      else setData(emptyData)
     } catch (error) { setLoginError(error instanceof Error ? error.message : 'Fingerprint sign-in failed. Use your regular sign-in details.') } finally { setBiometricLoading(false) }
   }
 
@@ -381,7 +388,7 @@ function AppInner() {
     const goToSchool = () => {
       if (Capacitor.isNativePlatform()) return
       if (smsRoute) {
-        window.location.assign(`/sms/${session?.role?.toLowerCase() === 'teacher' ? 'teacher' : 'admin'}`)
+        window.location.assign(`/sms/${session?.role?.toLowerCase() || 'admin'}`)
         return
       }
       if (slug) window.location.assign(preserveAppRole(schoolRolePath(slug, session?.role || 'student')))
@@ -535,7 +542,7 @@ function AppInner() {
   const isSmsRoute = window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms'
   const centre = session.schoolName || 'Your school'
   if (isSmsRoute) {
-    if (session.role === 'Admin' || session.role === 'Teacher') {
+    if (session.role === 'Admin' || session.role === 'Teacher' || session.role === 'Principal') {
       return <SchoolManagement token={token} role={session.role} centre={centre} userName={session.name} onLogout={() => void logoutClicked()} menuOpen={menuOpen} onMenu={setMenuOpen} brandColor={data.brandColor} showNotice={showNotice} />
     }
     return (
@@ -547,7 +554,7 @@ function AppInner() {
       </DashboardShell>
     )
   }
-  const navItems: Tab[] = isAdmin ? ['Overview', 'Accounts', 'Teachers', 'Students', 'Schedule', 'Approvals', 'Archived', 'Results', 'Billing', 'Appearance', 'Profile'] : isTeacher ? ['Overview', 'Questions', 'My exams', 'Profile'] : ['Overview', 'My exams']
+  const navItems: Tab[] = isAdmin ? ['Overview', 'Accounts', 'Teachers', 'Students', 'Schedule', 'Approvals', 'Archived', 'Results', 'Billing', 'Appearance', 'Profile'] : isTeacher ? ['Overview', 'Questions', 'My exams', 'Profile'] : isStudent ? ['Overview', 'My exams'] : []
   const examQuestions = activeExam ? data.questions.filter((question) => question.examId === activeExam.id || (!question.examId && question.subject === activeExam.subject)) : []
 
   return (

@@ -8,6 +8,7 @@ type Session = { id: string; name: string; current: boolean; terms: Term[] }
 type SchoolClass = { className: string; section: string }
 type ReportSettings = {
   priceCreditsPerStudent: number
+  allowClassTeacherGeneration: boolean
   commentBands: { minimum: number; maximum: number; teacherComment: string; principalComment: string }[]
   affectiveTraits: string[]
   psychomotorTraits: string[]
@@ -57,6 +58,7 @@ type CardData = {
 
 const emptySettings: ReportSettings = {
   priceCreditsPerStudent: 1,
+  allowClassTeacherGeneration: false,
   commentBands: [
     { minimum: 70, maximum: 100, teacherComment: 'Excellent work. Keep it up.', principalComment: 'An excellent result.' },
     { minimum: 60, maximum: 69, teacherComment: 'Very good effort. Keep improving.', principalComment: 'A very good performance.' },
@@ -244,7 +246,7 @@ export default function SmsReports({ token, role, showNotice }: {
   }
 
   const generate = async (studentIds: string[]) => {
-    if (!cardData || role !== 'Admin') return
+    if (!cardData || (role !== 'Admin' && !cardData.reportSettings.allowClassTeacherGeneration)) return
     setBusy(true)
     try {
       const quote = await request(`/sms/computations/${cardData.computation.id}/report-card-quote`, {
@@ -282,6 +284,7 @@ export default function SmsReports({ token, role, showNotice }: {
   }, [printIds])
 
   const currentLabel = `${options?.sessions.find((item) => item.id === sessionId)?.name || ''} · ${selectedTerm?.name || ''}`
+  const canGenerate = role === 'Admin' || Boolean(cardData?.reportSettings.allowClassTeacherGeneration)
 
   if (!options) return <section className="panel"><p>Loading report-card setup...</p></section>
 
@@ -297,6 +300,9 @@ export default function SmsReports({ token, role, showNotice }: {
         <h3>Report-card settings</h3>
         <label>Credits per student, per term<input type="number" min="0" max="10000" step="1" value={settingsDraft.priceCreditsPerStudent}
           onChange={(event) => setSettingsDraft((current) => ({ ...current, priceCreditsPerStudent: Number(event.target.value) }))} /></label>
+        <label className="sms-report-setting-toggle"><input type="checkbox" checked={settingsDraft.allowClassTeacherGeneration}
+          onChange={(event) => setSettingsDraft((current) => ({ ...current, allowClassTeacherGeneration: event.target.checked }))} />
+          Allow class teachers to generate report cards using the existing credit price and per-term charge rules</label>
         <h4>Default comments by average range</h4>
         <div className="sms-report-settings-bands">{settingsDraft.commentBands.map((band, index) => <div key={`${band.minimum}-${band.maximum}`}>
           <label>Minimum<input type="number" min="0" max="100" value={band.minimum} onChange={(event) => setCommentBand(index, 'minimum', event.target.value)} /></label>
@@ -351,13 +357,13 @@ export default function SmsReports({ token, role, showNotice }: {
         <p><strong>{cardData.term.academicYear} · {cardData.term.name}</strong> · {className} {section}</p>
         <span className={`sms-result-status status-${cardData.computation.status}`}>{cardData.computation.status === 'published' ? 'Published · scores locked' : 'Computed · editable'}</span>
         {cardData.computation.overrideMissing && <span className="sms-report-warning">Computed with administrator override; missing results were excluded, not counted as zero.</span>}
-        {role === 'Admin' && <div className="sms-report-actions">
+        {(role === 'Admin' || canGenerate) && <div className="sms-report-actions">
           {cardData.computation.status === 'computed'
-            ? <button className="secondary-button" disabled={busy} type="button" onClick={() => void publish()}>Publish and lock results</button>
-            : <button className="secondary-button" disabled={busy} type="button" onClick={() => void unlock()}>Unlock published results</button>}
-          <button className="primary-button" disabled={busy || !cardData.cards.length} type="button" onClick={() => void generate(cardData.cards.map((card) => card.student.id))}>
+            ? role === 'Admin' && <button className="secondary-button" disabled={busy} type="button" onClick={() => void publish()}>Publish and lock results</button>
+            : role === 'Admin' && <button className="secondary-button" disabled={busy} type="button" onClick={() => void unlock()}>Unlock published results</button>}
+          {canGenerate && <button className="primary-button" disabled={busy || !cardData.cards.length} type="button" onClick={() => void generate(cardData.cards.map((card) => card.student.id))}>
             Generate all report cards
-          </button>
+          </button>}
         </div>}
         <small>Preview is free. Final PDF generation uses {cardData.billing.priceCreditsPerStudent} credit{cardData.billing.priceCreditsPerStudent === 1 ? '' : 's'} per student per term; available balance: {cardData.billing.creditBalance}.</small>
       </div>
@@ -376,7 +382,7 @@ export default function SmsReports({ token, role, showNotice }: {
             <button className="secondary-button" type="button" disabled={savingStudent === card.student.id} onClick={() => void saveDetails(card)}>
               {savingStudent === card.student.id ? 'Saving...' : 'Save comments and ratings'}
             </button>
-            {role === 'Admin' && <button className="secondary-button" disabled={busy} type="button" onClick={() => void generate([card.student.id])}>
+            {canGenerate && <button className="secondary-button" disabled={busy} type="button" onClick={() => void generate([card.student.id])}>
               {card.alreadyGenerated ? 'Regenerate PDF (no extra charge)' : 'Generate this student PDF'}
             </button>}
           </div>

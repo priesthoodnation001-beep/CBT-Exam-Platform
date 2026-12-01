@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { API_BASE } from './apiBase'
 
 type Student = {
@@ -26,7 +26,10 @@ function parseCsvLine(line: string) {
   return values
 }
 
-export default function StudentDatabase({ token, showNotice }: { token: string | null; showNotice: (message: string) => void }) {
+export default function StudentDatabase({ token, showNotice, initialAction }: {
+  token: string | null; showNotice: (message: string) => void
+  initialAction?: { id: number; type: 'add' | 'import' } | null
+}) {
   const [students, setStudents] = useState<Student[]>([])
   const [search, setSearch] = useState('')
   const [className, setClassName] = useState('')
@@ -40,6 +43,8 @@ export default function StudentDatabase({ token, showNotice }: { token: string |
   const [passportPhoto, setPassportPhoto] = useState('')
   const [admissionFormat, setAdmissionFormat] = useState('{SCHOOL}-{YEAR}-{SEQ}')
   const [importRows, setImportRows] = useState<ImportRow[]>([])
+  const importInput = useRef<HTMLInputElement>(null)
+  const handledAction = useRef(0)
   const pageSize = 15
 
   const request = useCallback(async (path: string, options: RequestInit = {}) => {
@@ -72,6 +77,16 @@ export default function StudentDatabase({ token, showNotice }: { token: string |
     })
     return () => { active = false }
   }, [fetchStudents, showNotice])
+
+  useEffect(() => {
+    if (!initialAction || initialAction.id === handledAction.current) return
+    handledAction.current = initialAction.id
+    if (initialAction.type === 'add') {
+      setEditing(null)
+      setPassportPhoto('')
+      setShowForm(true)
+    } else importInput.current?.click()
+  }, [initialAction])
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -121,10 +136,11 @@ export default function StudentDatabase({ token, showNotice }: { token: string |
   const importStudents = async () => {
     setBusy(true)
     let created = 0
+    const importBatchId = crypto.randomUUID()
     const failedRows = importRows.filter((row) => row.error)
     for (const row of importRows.filter((item) => !item.error)) {
       try {
-        await request('/students', { method: 'POST', body: JSON.stringify(row) })
+        await request('/students', { method: 'POST', body: JSON.stringify({ ...row, importSource: 'bulk', importBatchId }) })
         created += 1
       } catch (error) {
         failedRows.push({ ...row, error: error instanceof Error ? error.message : 'Could not save this student.' })
@@ -200,7 +216,7 @@ export default function StudentDatabase({ token, showNotice }: { token: string |
           <label className="wide-field">Guardian address<textarea name="guardianAddress" defaultValue={editing?.guardianAddress || ''} /></label>
         </div><div className="form-actions"><button type="button" className="secondary-button" onClick={() => { setShowForm(false); setEditing(null) }}>Cancel</button><button className="primary-button" type="submit" disabled={busy}>{busy ? 'Saving...' : 'Save student'}</button></div>
       </form>}
-      <section className="student-db-import"><div><strong>Bulk import</strong><small>Download the CSV template, complete one row per student, then preview and import.</small></div><button className="secondary-button" type="button" onClick={downloadTemplate}>Download CSV template</button><label className="csv-file-button">Choose CSV<input type="file" accept=".csv,text/csv" onChange={(event) => { void chooseImport(event.target.files?.[0]); event.target.value = '' }} /></label>
+      <section className="student-db-import"><div><strong>Bulk import</strong><small>Download the CSV template, complete one row per student, then preview and import.</small></div><button className="secondary-button" type="button" onClick={downloadTemplate}>Download CSV template</button><label className="csv-file-button">Choose CSV<input ref={importInput} type="file" accept=".csv,text/csv" onChange={(event) => { void chooseImport(event.target.files?.[0]); event.target.value = '' }} /></label>
         {importRows.length > 0 && <><div className="csv-preview">{importRows.map((row, index) => <div className="csv-row" key={index}><span>{row.surname || ''} {row.firstName || ''}</span><strong>{row.admissionNumber || 'Auto number'}</strong><span>{row.section || ''}</span><small className={row.error ? 'csv-error' : 'csv-ok'}>{row.error || 'Ready'}</small></div>)}</div><button className="primary-button" type="button" disabled={busy || !importRows.some((row) => !row.error)} onClick={importStudents}>{busy ? 'Importing...' : 'Import valid rows'}</button></>}
       </section>
       <section className="student-db-filters"><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1) }} placeholder="Search name or admission number" /><select value={className} onChange={(event) => { setClassName(event.target.value); setPage(1) }}><option value="">All classes</option>{classOptions.map((item) => <option key={item}>{item}</option>)}</select><select value={gender} onChange={(event) => { setGender(event.target.value); setPage(1) }}><option value="">All genders</option><option>Male</option><option>Female</option><option>Other</option></select><select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1) }}><option value="">All statuses</option><option value="active">Active</option><option value="graduated">Graduated</option><option value="transferred">Transferred</option><option value="withdrawn">Withdrawn</option></select></section>

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { DEFAULT_SCHOOL_COLOR, schoolColorStyle } from './schoolColor'
 import './shells.css'
 
-export type ShellRole = 'Admin' | 'Teacher' | 'Student'
+export type ShellRole = 'Admin' | 'Teacher' | 'Student' | 'Principal'
 
 type Props = {
   role: ShellRole
@@ -24,6 +24,7 @@ type Props = {
 
 const ICONS: Record<string, string> = {
   Overview: 'M3 11l9-7 9 7 M5 10v10h14V10 M10 20v-6h4v6',
+  Dashboard: 'M3 3h8v8H3z M13 3h8v5h-8z M13 10h8v11h-8z M3 13h8v8H3z',
   Accounts: 'M16 20v-1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v1 M10 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M20 20v-1a3 3 0 0 0-2-2.8 M16 5.2a3 3 0 0 1 0 5.6',
   'Student Database': 'M4 4h16v16H4z M8 8h8 M8 12h8 M8 16h5',
   Attendance: 'M8 3v3 M16 3v3 M4 8h16 M5 5h14v16H5z M9 13l2 2 4-4',
@@ -52,7 +53,8 @@ const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2)
 const SIDE_NOTE: Record<ShellRole, string> = {
   Admin: 'Administrator console',
   Teacher: 'Teacher workspace',
-  Student: 'Student portal'
+  Student: 'Student portal',
+  Principal: 'Principal dashboard'
 }
 
 // One shell per role. The pages inside it (children) are the same working screens as before.
