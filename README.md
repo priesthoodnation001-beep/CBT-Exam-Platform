@@ -2,7 +2,7 @@
 
 ## JAMB, WAEC and NECO preparation platform
 
-Open `/sms` for the School Management System using the existing school administrator sign-in. Its Student Database supports school-scoped student records, generated admission numbers, CSV import with preview and row-level errors, and Excel export. The SMS workspace uses the existing school database and local-network synchronization.
+Open `/sms` for the School Management System and sign in with an existing school administrator or teacher account. Admins can manage student records, set academic years, terms and grading rules, and assign teachers to classes and subjects. Admins and assigned teachers can record daily attendance and assessment scores, generate and print term report cards, and use the school-scoped database with local-network synchronization. Student records include generated admission numbers, CSV import with preview and row-level errors, and Excel export.
 
 Open `/prep` for the separate student preparation platform. Students create a dedicated prep account, choose JAMB, WAEC, or NECO and a subject, complete a timed practice session, and review their score and answers. Prep accounts and results are kept separate from school CBT accounts.
 

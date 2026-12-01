@@ -25,7 +25,7 @@ import { API_BASE } from './apiBase'
 import './App.css'
 import './mobile.css'
 import PasswordInput from './PasswordInput'
-import StudentDatabase from './StudentDatabase'
+import SchoolManagement from './SchoolManagement'
 
 type Role = 'Admin' | 'Teacher' | 'Student'
 type EntryPage = 'home' | 'login' | 'register'
@@ -66,7 +66,7 @@ function readRoute(): Route {
   const roleOf = (word: string): Role | null => word === 'admin' ? 'Admin' : word === 'teacher' ? 'Teacher' : word === 'student' ? 'Student' : null
   const [first = '', second = '', third = ''] = parts
   if (first === 'cbt') return second ? { slug: second, role: roleOf(third) } : { slug: '', role: null }
-  if (first === 'sms') return { slug: '', role: 'Admin' }
+  if (first === 'sms') return { slug: '', role: roleOf(second) || 'Admin' }
   if (!first || first === 'api' || first === 'assets') return { slug: '', role: null }
   const rootRole = roleOf(first)
   if (rootRole) return { slug: '', role: rootRole }
@@ -89,7 +89,7 @@ function preserveAppRole(url: string) {
 }
 
 function showSchoolAddress(slug?: string, role?: string) {
-  if (!slug || Capacitor.isNativePlatform()) return
+  if (!slug || Capacitor.isNativePlatform() || window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms') return
   const target = role ? schoolRolePath(slug, role) : `/cbt/${encodeURIComponent(slug)}`
   const next = preserveAppRole(target)
   if (`${window.location.pathname}${window.location.search}` !== next) window.history.replaceState(null, '', next)
@@ -374,8 +374,13 @@ function AppInner() {
   // reloadPage: after a student's exam, the whole page reloads so the next student starts from a clean sign-in screen (desktop and browser only).
   function logout(reloadPage = false) {
     const slug = session?.schoolSlug
+    const smsRoute = window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms'
     const goToSchool = () => {
       if (Capacitor.isNativePlatform()) return
+      if (smsRoute) {
+        window.location.assign(`/sms/${session?.role?.toLowerCase() === 'teacher' ? 'teacher' : 'admin'}`)
+        return
+      }
       if (slug) window.location.assign(preserveAppRole(schoolRolePath(slug, session?.role || 'student')))
       else if (reloadPage) window.location.reload()
     }
@@ -383,7 +388,7 @@ function AppInner() {
     else goToSchool()
     saveToken(null)
     setToken(null); setSession(null); setActiveExam(null); setSubmitted(false); setData(emptyData); setMenuOpen(false); setEntryPage('login')
-    if (!Capacitor.isNativePlatform() && session?.schoolSlug) window.location.assign(preserveAppRole(schoolRolePath(session.schoolSlug, session.role)))
+    if (!Capacitor.isNativePlatform() && session?.schoolSlug && !smsRoute) window.location.assign(preserveAppRole(schoolRolePath(session.schoolSlug, session.role)))
   }
 
   async function addAccount(event: FormEvent<HTMLFormElement>) {
@@ -500,7 +505,12 @@ function AppInner() {
         loading={loading}
         error={loginError}
         onSubmit={login}
-        onSwitchRole={(role) => goTo({ slug: route.slug, role })}
+        onSwitchRole={(role) => {
+          if (window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms') {
+            setRoute({ slug: '', role }); setEntryPage('login'); setLoginError('')
+            if (!Capacitor.isNativePlatform()) window.history.pushState(null, '', `/sms/${role.toLowerCase()}`)
+          } else goTo({ slug: route.slug, role })
+        }}
         allowRoleSwitch={!appRole}
         onSchoolLink={(link) => goTo({ slug: cleanLink(link), role: 'Student' })}
         biometric={{ available: biometricAvailable, saved: biometricSaved, enable: enableBiometric, setEnable: setEnableBiometric, loading: biometricLoading, onSignIn: loginWithBiometric }}
@@ -520,13 +530,14 @@ function AppInner() {
   const isSmsRoute = window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms'
   const centre = session.schoolName || 'Your school'
   if (isSmsRoute) {
+    if (session.role === 'Admin' || session.role === 'Teacher') {
+      return <SchoolManagement token={token} role={session.role} centre={centre} userName={session.name} onLogout={() => void logoutClicked()} menuOpen={menuOpen} onMenu={setMenuOpen} brandColor={data.brandColor} showNotice={showNotice} />
+    }
     return (
-      <DashboardShell role={session.role} centre={centre} userName={session.name} items={isAdmin ? ['Student Database'] : []} tab="Student Database" onTab={() => undefined} onLogout={() => void logoutClicked()} menuOpen={menuOpen} onMenu={setMenuOpen} brandColor={data.brandColor} product="sms">
+      <DashboardShell role={session.role} centre={centre} userName={session.name} items={[]} tab="School Management" onTab={() => undefined} onLogout={() => void logoutClicked()} menuOpen={menuOpen} onMenu={setMenuOpen} brandColor={data.brandColor} product="sms">
         <section className="content-wrap">
           {notice && <div className="toast">✓ {notice}</div>}
-          {isAdmin
-            ? <StudentDatabase token={token} showNotice={showNotice} />
-            : <div className="panel"><h2>Administrator access required</h2><p>The School Management System is available to your school administrator account.</p></div>}
+          <div className="panel"><h2>School staff access required</h2><p>Sign in with an administrator or teacher account to use the School Management System.</p></div>
         </section>
       </DashboardShell>
     )

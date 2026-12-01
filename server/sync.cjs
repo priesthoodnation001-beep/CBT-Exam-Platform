@@ -109,6 +109,28 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
     )`)
     exec('CREATE UNIQUE INDEX IF NOT EXISTS student_records_school_admission ON student_records (school_id, admission_number)')
     exec('CREATE INDEX IF NOT EXISTS student_records_school_status ON student_records (school_id, status)')
+    exec(`CREATE TABLE IF NOT EXISTS sms_teacher_assignments (
+      id TEXT PRIMARY KEY, school_id TEXT NOT NULL, teacher_id TEXT NOT NULL, class_name TEXT NOT NULL,
+      section TEXT NOT NULL, subject TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      UNIQUE (school_id, teacher_id, class_name, section, subject)
+    )`)
+    exec(`CREATE TABLE IF NOT EXISTS sms_attendance (
+      id TEXT PRIMARY KEY, school_id TEXT NOT NULL, student_id TEXT NOT NULL, attendance_date TEXT NOT NULL,
+      academic_year TEXT NOT NULL, term TEXT NOT NULL, class_name TEXT NOT NULL, section TEXT NOT NULL,
+      status TEXT NOT NULL, marked_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      UNIQUE (school_id, student_id, attendance_date)
+    )`)
+    exec(`CREATE TABLE IF NOT EXISTS sms_scores (
+      id TEXT PRIMARY KEY, school_id TEXT NOT NULL, student_id TEXT NOT NULL, academic_year TEXT NOT NULL,
+      term TEXT NOT NULL, subject TEXT NOT NULL, class_name TEXT NOT NULL, section TEXT NOT NULL,
+      ca_score REAL NOT NULL, exam_score REAL NOT NULL, entered_by TEXT NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      UNIQUE (school_id, student_id, academic_year, term, subject)
+    )`)
+    exec('CREATE INDEX IF NOT EXISTS sms_assignments_teacher ON sms_teacher_assignments (school_id, teacher_id, active)')
+    exec('CREATE INDEX IF NOT EXISTS sms_attendance_class_date ON sms_attendance (school_id, class_name, section, attendance_date)')
+    exec('CREATE INDEX IF NOT EXISTS sms_scores_class_term ON sms_scores (school_id, class_name, section, academic_year, term, subject)')
     for (const column of ["status TEXT NOT NULL DEFAULT 'pending'", 'rejection_reason TEXT', 'review_comment TEXT', 'submitted_by TEXT']) {
       try { exec(`ALTER TABLE subject_settings ADD COLUMN ${column}`) } catch { /* column already exists */ }
     }
@@ -119,7 +141,7 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
     try { exec('ALTER TABLE questions ADD COLUMN images TEXT') } catch { /* column already exists */ }
     try { exec('ALTER TABLE submissions ADD COLUMN time_spent INTEGER') } catch { /* column already exists */ }
     exec('CREATE TABLE IF NOT EXISTS tombstones (school_id TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, deleted_at TEXT NOT NULL, PRIMARY KEY (school_id, kind, key))')
-    const where = { users: 'id = NEW.id', exams: 'id = NEW.id', questions: 'id = NEW.id', subject_settings: 'school_id = NEW.school_id AND subject = NEW.subject', student_records: 'id = NEW.id' }
+    const where = { users: 'id = NEW.id', exams: 'id = NEW.id', questions: 'id = NEW.id', subject_settings: 'school_id = NEW.school_id AND subject = NEW.subject', student_records: 'id = NEW.id', sms_teacher_assignments: 'id = NEW.id', sms_attendance: 'id = NEW.id', sms_scores: 'id = NEW.id' }
     for (const [table, match] of Object.entries(where)) {
       exec(`CREATE TRIGGER IF NOT EXISTS ${table}_touch_insert AFTER INSERT ON ${table} WHEN NEW.updated_at IS NULL BEGIN UPDATE ${table} SET updated_at = ${NOW_SQL} WHERE ${match}; END`)
       exec(`CREATE TRIGGER IF NOT EXISTS ${table}_touch_update AFTER UPDATE ON ${table} WHEN NEW.updated_at IS OLD.updated_at BEGIN UPDATE ${table} SET updated_at = ${NOW_SQL} WHERE ${match}; END`)
@@ -139,6 +161,9 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
     const changes = {
       users: rows(`SELECT id, role, name, username, password_hash AS passwordHash, student_id AS studentId, class_section AS classSection, deleted, updated_at AS updatedAt FROM users WHERE school_id = ? AND role IN ${SYNCED_ROLES} AND updated_at >= ?`, [schoolId, after]),
       studentRecords: rows(`SELECT id, surname, first_name AS firstName, other_names AS otherNames, gender, date_of_birth AS dateOfBirth, admission_number AS admissionNumber, class_name AS className, section, admission_date AS admissionDate, passport_photo AS passportPhoto, guardian_name AS guardianName, guardian_phone AS guardianPhone, guardian_address AS guardianAddress, status, created_at AS createdAt, updated_at AS updatedAt FROM student_records WHERE school_id = ? AND updated_at >= ?`, [schoolId, after]),
+      smsAssignments: rows(`SELECT id, teacher_id AS teacherId, class_name AS className, section, subject, active, created_at AS createdAt, updated_at AS updatedAt FROM sms_teacher_assignments WHERE school_id = ? AND updated_at >= ?`, [schoolId, after]),
+      smsAttendance: rows(`SELECT id, student_id AS studentId, attendance_date AS attendanceDate, academic_year AS academicYear, term, class_name AS className, section, status, marked_by AS markedBy, created_at AS createdAt, updated_at AS updatedAt FROM sms_attendance WHERE school_id = ? AND updated_at >= ?`, [schoolId, after]),
+      smsScores: rows(`SELECT id, student_id AS studentId, academic_year AS academicYear, term, subject, class_name AS className, section, ca_score AS caScore, exam_score AS examScore, entered_by AS enteredBy, created_at AS createdAt, updated_at AS updatedAt FROM sms_scores WHERE school_id = ? AND updated_at >= ?`, [schoolId, after]),
       exams: rows('SELECT id, title, subject, date, time, duration, questions, status, class_section AS classSection, shuffle, student_ids AS studentIds, updated_at AS updatedAt FROM exams WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
       subjects: rows('SELECT subject, duration, approved, approved_at AS approvedAt, status, rejection_reason AS rejectionReason, review_comment AS reviewComment, submitted_by AS submittedBy, updated_at AS updatedAt FROM subject_settings WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
       questions: rows('SELECT id, exam_id AS examId, subject, text, options, answer, images, created_at AS createdAt, updated_at AS updatedAt FROM questions WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
@@ -146,7 +171,12 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
       lastSeen: rows('SELECT user_id AS userId, seen_at AS seenAt FROM last_seen WHERE school_id = ? AND seen_at >= ?', [schoolId, after]),
       drafts: rows('SELECT id, user_id AS userId, subject, duration, data, updated_at AS updatedAt FROM question_drafts WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
       submissions: rows('SELECT id, exam_id AS examId, student_id AS studentId, score, total, time_spent AS timeSpent, submitted_at AS submittedAt FROM submissions WHERE school_id = ? AND submitted_at >= ?', [schoolId, after]),
-      tombstones: rows('SELECT kind, key, deleted_at AS deletedAt FROM tombstones WHERE school_id = ? AND deleted_at >= ?', [schoolId, after])
+      tombstones: rows('SELECT kind, key, deleted_at AS deletedAt FROM tombstones WHERE school_id = ? AND deleted_at >= ?', [schoolId, after]),
+      smsConfig: (() => {
+        const updatedAt = rows('SELECT value FROM settings WHERE key = ?', [`${schoolId}:sms_config_updated_at`]).at(0)?.value
+        if (!updatedAt || updatedAt < after) return null
+        return { value: rows('SELECT value FROM settings WHERE key = ?', [`${schoolId}:sms_config`]).at(0)?.value || '', updatedAt }
+      })()
     }
     // the picture files for the changed questions go along with them
     changes.files = readPictureFiles(changes.questions.flatMap((question) => imageNames(question.images)))
@@ -154,7 +184,7 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
   }
 
   function count(changes) {
-    return ['users', 'studentRecords', 'exams', 'subjects', 'questions', 'drafts', 'submissions', 'tombstones'].reduce((sum, name) => sum + (changes[name]?.length || 0), 0)
+    return ['users', 'studentRecords', 'smsAssignments', 'smsAttendance', 'smsScores', 'exams', 'subjects', 'questions', 'drafts', 'submissions', 'tombstones'].reduce((sum, name) => sum + (changes[name]?.length || 0), 0) + (changes.smsConfig ? 1 : 0)
   }
 
   // Merge changes from the other side into this school. skewMs is added to the other side's times.
@@ -246,6 +276,112 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
             [student.id, schoolId, text(student.surname, 100), text(student.firstName, 100), text(student.otherNames, 100), text(student.gender, 20), text(student.dateOfBirth, 20), admissionNumber, text(student.className, 100), text(student.section, 100), text(student.admissionDate, 20), text(student.passportPhoto, 500000), text(student.guardianName, 200), text(student.guardianPhone, 50), text(student.guardianAddress, 500), text(student.status, 20), text(student.createdAt, 50) || updatedAt, updatedAt])
         }
         stats.applied += 1
+      }
+
+      // 4. SMS teacher assignments (inactive rows are retained as soft deletions)
+      for (const assignment of list(incoming?.smsAssignments)) {
+        const updatedAt = shift(assignment.updatedAt)
+        const id = text(assignment.id, 100)
+        const teacherId = text(assignment.teacherId, 100)
+        const className = text(assignment.className, 100)
+        const section = text(assignment.section, 100)
+        const subject = text(assignment.subject, 100)
+        if (!updatedAt || !id || !teacherId || !className || !section || !subject) { stats.skipped += 1; continue }
+        const active = Number(assignment.active) === 0 ? 0 : 1
+        if (active && !rows("SELECT id FROM users WHERE id = ? AND school_id = ? AND role = 'Teacher' AND deleted = 0", [teacherId, schoolId]).length) { stats.skipped += 1; continue }
+        const existing = rows(`SELECT id, updated_at FROM sms_teacher_assignments
+          WHERE school_id = ? AND (id = ? OR (teacher_id = ? AND class_name = ? AND section = ? AND subject = ?))
+          ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END LIMIT 1`,
+        [schoolId, id, teacherId, className, section, subject, id]).at(0)
+        if (existing && updatedAt <= existing.updated_at) { stats.skipped += 1; continue }
+        if (existing) {
+          exec('UPDATE sms_teacher_assignments SET teacher_id = ?, class_name = ?, section = ?, subject = ?, active = ?, updated_at = ? WHERE id = ? AND school_id = ?',
+            [teacherId, className, section, subject, active, updatedAt, existing.id, schoolId])
+        } else {
+          exec('INSERT INTO sms_teacher_assignments (id, school_id, teacher_id, class_name, section, subject, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [id, schoolId, teacherId, className, section, subject, active, text(assignment.createdAt, 50) || updatedAt, updatedAt])
+        }
+        stats.applied += 1
+      }
+
+      // 5. SMS daily attendance, merged by its school/student/date identity
+      for (const attendance of list(incoming?.smsAttendance)) {
+        const updatedAt = shift(attendance.updatedAt)
+        const id = text(attendance.id, 100)
+        const studentId = text(attendance.studentId, 100)
+        const date = text(attendance.attendanceDate, 20)
+        const status = text(attendance.status, 20)
+        if (!updatedAt || !id || !studentId || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !['present', 'absent', 'late', 'excused'].includes(status)) { stats.skipped += 1; continue }
+        if (!rows('SELECT id FROM student_records WHERE id = ? AND school_id = ?', [studentId, schoolId]).length) { stats.skipped += 1; continue }
+        const existing = rows('SELECT id, updated_at FROM sms_attendance WHERE school_id = ? AND student_id = ? AND attendance_date = ?', [schoolId, studentId, date]).at(0)
+        if (existing && updatedAt <= existing.updated_at) { stats.skipped += 1; continue }
+        const values = [text(attendance.academicYear, 30), text(attendance.term, 50), text(attendance.className, 100), text(attendance.section, 100), status, text(attendance.markedBy, 100), updatedAt]
+        if (existing) {
+          exec('UPDATE sms_attendance SET academic_year = ?, term = ?, class_name = ?, section = ?, status = ?, marked_by = ?, updated_at = ? WHERE id = ? AND school_id = ?',
+            [...values, existing.id, schoolId])
+        } else {
+          exec(`INSERT INTO sms_attendance (id, school_id, student_id, attendance_date, academic_year, term, class_name, section, status, marked_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [id, schoolId, studentId, date, ...values.slice(0, 5), values[5], text(attendance.createdAt, 50) || updatedAt, updatedAt])
+        }
+        stats.applied += 1
+      }
+
+      // 6. SMS subject scores, merged by school/student/year/term/subject
+      for (const score of list(incoming?.smsScores)) {
+        const updatedAt = shift(score.updatedAt)
+        const id = text(score.id, 100)
+        const studentId = text(score.studentId, 100)
+        const academicYear = text(score.academicYear, 30)
+        const term = text(score.term, 50)
+        const subject = text(score.subject, 100)
+        const caScore = number(score.caScore, -1)
+        const examScore = number(score.examScore, -1)
+        if (!updatedAt || !id || !studentId || !academicYear || !term || !subject || caScore < 0 || caScore > 100 || examScore < 0 || examScore > 100) { stats.skipped += 1; continue }
+        if (!rows('SELECT id FROM student_records WHERE id = ? AND school_id = ?', [studentId, schoolId]).length) { stats.skipped += 1; continue }
+        const existing = rows(`SELECT id, updated_at FROM sms_scores
+          WHERE school_id = ? AND student_id = ? AND academic_year = ? AND term = ? AND subject = ?`,
+        [schoolId, studentId, academicYear, term, subject]).at(0)
+        if (existing && updatedAt <= existing.updated_at) { stats.skipped += 1; continue }
+        const values = [text(score.className, 100), text(score.section, 100), caScore, examScore, text(score.enteredBy, 100), updatedAt]
+        if (existing) {
+          exec('UPDATE sms_scores SET class_name = ?, section = ?, ca_score = ?, exam_score = ?, entered_by = ?, updated_at = ? WHERE id = ? AND school_id = ?',
+            [...values, existing.id, schoolId])
+        } else {
+          exec(`INSERT INTO sms_scores (id, school_id, student_id, academic_year, term, subject, class_name, section, ca_score, exam_score, entered_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [id, schoolId, studentId, academicYear, term, subject, ...values.slice(0, 5), text(score.createdAt, 50) || updatedAt, updatedAt])
+        }
+        stats.applied += 1
+      }
+
+      // 7. SMS grading settings
+      const config = incoming?.smsConfig
+      if (config?.value && config.updatedAt) {
+        const updatedAt = shift(config.updatedAt)
+        const currentAt = rows('SELECT value FROM settings WHERE key = ?', [`${schoolId}:sms_config_updated_at`]).at(0)?.value || ''
+        if (updatedAt && updatedAt > currentAt) {
+          try {
+            const parsed = JSON.parse(text(config.value, 20000))
+            const terms = Array.isArray(parsed?.terms) ? parsed.terms : []
+            const gradeBands = Array.isArray(parsed?.gradeBands) ? parsed.gradeBands : []
+            const validSettings = typeof parsed?.academicYear === 'string' && parsed.academicYear.length <= 30 &&
+              terms.length > 0 && terms.length <= 6 && terms.every((term) => typeof term === 'string' && term.trim()) &&
+              terms.includes(parsed.currentTerm) && Number.isFinite(parsed.caWeight) && Number.isFinite(parsed.examWeight) &&
+              parsed.caWeight >= 0 && parsed.examWeight >= 0 && Math.abs(parsed.caWeight + parsed.examWeight - 100) <= 0.001 &&
+              gradeBands.length > 0 && gradeBands.every((band) => typeof band.grade === 'string' && band.grade.trim() &&
+                Number.isFinite(band.minimum) && band.minimum >= 0 && band.minimum <= 100) &&
+              gradeBands.every((band, index) => index === 0 || gradeBands[index - 1].minimum > band.minimum) &&
+              gradeBands[gradeBands.length - 1].minimum === 0 &&
+              new Set(gradeBands.map((band) => band.grade.toLowerCase())).size === gradeBands.length &&
+              new Set(gradeBands.map((band) => band.minimum)).size === gradeBands.length
+            if (validSettings) {
+              exec('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [`${schoolId}:sms_config`, JSON.stringify(parsed)])
+              exec('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [`${schoolId}:sms_config_updated_at`, updatedAt])
+              stats.applied += 1
+            } else stats.skipped += 1
+          } catch { stats.skipped += 1 }
+        } else stats.skipped += 1
       }
 
       // 4. exams

@@ -117,6 +117,58 @@
   --role-accent: var(--school-primary-dark);
   --role-accent-soft: var(--school-soft);
 }
+
+.sms-workspace { display: grid; gap: 18px; }
+.sms-page-heading { display: flex; align-items: end; justify-content: space-between; }
+.sms-page-heading h1 { margin: 0; color: #29473b; font: 600 30px Georgia, serif; }
+.sms-setup-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(280px, .85fr); gap: 16px; align-items: start; }
+.sms-entry-panel, .sms-setup-grid > .panel, .sms-setup-grid > .form-panel { min-width: 0; }
+.sms-entry-panel > h2, .sms-setup-grid h2 { margin: 0 0 14px; color: #29473b; font: 600 19px Georgia, serif; }
+.sms-record-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; margin: 12px 0 16px; }
+.sms-record-controls > .sms-record-controls { margin: 0; }
+.sms-record-controls label { display: grid; gap: 6px; color: #607369; font-size: 10px; font-weight: 700; }
+.sms-record-controls input, .sms-record-controls select, .sms-assignment-form input, .sms-assignment-form select, .sms-score-roster input { min-width: 0; border: 1px solid #dce6dd; background: #fbfcfa; color: #29473b; border-radius: 5px; padding: 10px 11px; font-size: 12px; }
+.sms-roster { display: grid; gap: 8px; margin: 16px 0; }
+.sms-roster > label, .sms-score-roster > div:not(.sms-score-header) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(130px, .3fr); align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #e5ebe5; border-radius: 6px; }
+.sms-roster strong, .sms-roster small, .sms-assignment-list strong, .sms-assignment-list small { display: block; }
+.sms-roster small, .sms-assignment-list small { margin-top: 4px; color: #829188; font-size: 10px; }
+.sms-roster select { min-width: 0; padding: 9px; border: 1px solid #dce6dd; border-radius: 5px; background: #fbfcfa; }
+.sms-score-header, .sms-score-roster > div:not(.sms-score-header) { grid-template-columns: minmax(0, 1fr) minmax(85px, .2fr) minmax(85px, .2fr); }
+.sms-score-header { display: grid; gap: 12px; padding: 4px 12px; color: #829188; font-size: 10px; font-weight: 700; }
+.sms-score-help, .sms-setup-grid > .panel > p { color: #75867b; font-size: 12px; line-height: 1.6; }
+.sms-assignment-form { display: grid; gap: 10px; }
+.sms-assignment-form label { display: grid; gap: 6px; color: #607369; font-size: 10px; font-weight: 700; }
+.sms-assignment-list { display: grid; gap: 8px; margin-top: 18px; }
+.sms-assignment-list > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid #edf0ed; }
+.sms-report-list { display: grid; gap: 18px; }
+.sms-report-card { padding: 20px; border: 1px solid #dfe7df; border-radius: 7px; background: #fff; break-inside: avoid; }
+.sms-report-card header, .sms-report-card footer { display: flex; justify-content: space-between; gap: 16px; }
+.sms-report-card header { align-items: start; padding-bottom: 14px; border-bottom: 1px solid #e5ebe5; }
+.sms-report-card header h2 { margin: 0; color: #29473b; font: 600 19px Georgia, serif; }
+.sms-report-card header p, .sms-report-card header small { display: block; margin: 5px 0 0; color: #829188; font-size: 10px; }
+.sms-report-card table { width: 100%; margin: 14px 0; border-collapse: collapse; font-size: 11px; }
+.sms-report-card th, .sms-report-card td { padding: 8px; border: 1px solid #e5ebe5; text-align: left; }
+.sms-report-card footer { padding-top: 12px; border-top: 1px solid #e5ebe5; color: #496256; font-size: 11px; }
+
+@media (max-width: 760px) {
+  .sms-setup-grid { grid-template-columns: 1fr; }
+  .sms-record-controls { align-items: stretch; }
+  .sms-record-controls > .sms-record-controls { flex: 1 1 100%; }
+  .sms-record-controls > label { flex: 1 1 140px; }
+}
+@media (max-width: 480px) {
+  .sms-page-heading h1 { font-size: 25px; }
+  .sms-score-header, .sms-score-roster > div:not(.sms-score-header) { grid-template-columns: minmax(0, 1fr) 64px 64px; gap: 7px; }
+  .sms-score-roster input { width: 100%; padding: 8px 5px; }
+  .sms-report-card { padding: 12px; overflow-x: auto; }
+  .sms-report-card table { min-width: 520px; }
+  .sms-report-card header, .sms-report-card footer { flex-direction: column; }
+}
+@media print {
+  .sms-page-heading, .sms-reports-panel > h2, .sms-reports-panel > .sms-record-controls { display: none !important; }
+  .sms-workspace, .sms-reports-panel, .sms-report-list { display: block !important; padding: 0 !important; border: 0 !important; }
+  .sms-report-card { margin: 0 0 12mm; border: 0; border-radius: 0; }
+}
 .ds-school-themed.ds-admin,
 .ds-school-themed.ds-teacher {
   --bg: var(--school-bg);
