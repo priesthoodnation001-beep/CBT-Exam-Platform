@@ -866,6 +866,123 @@ app.delete('/api/users/:id', authenticate, requireRole('Admin'), (request, respo
   response.sendStatus(204)
 })
 
+function studentPublic(row) {
+  if (!row) return null
+  return {
+    id: row.id, surname: row.surname, firstName: row.first_name, otherNames: row.other_names || '',
+    gender: row.gender, dateOfBirth: row.date_of_birth || '', admissionNumber: row.admission_number,
+    className: row.class_name || '', section: row.section || '', admissionDate: row.admission_date || '',
+    passportPhoto: row.passport_photo || '', guardianName: row.guardian_name || '',
+    guardianPhone: row.guardian_phone || '', guardianAddress: row.guardian_address || '',
+    status: row.status || 'active', createdAt: row.created_at, updatedAt: row.updated_at
+  }
+}
+
+function cleanStudentBody(body, schoolId) {
+  const surname = String(body.surname || '').trim()
+  const firstName = String(body.firstName || '').trim()
+  const otherNames = String(body.otherNames || '').trim()
+  const gender = String(body.gender || '').trim()
+  const dateOfBirth = String(body.dateOfBirth || '').trim()
+  const admissionNumber = String(body.admissionNumber || '').trim().toUpperCase()
+  const className = String(body.className || '').trim()
+  const section = String(body.section || '').trim()
+  const admissionDate = String(body.admissionDate || '').trim()
+  const guardianName = String(body.guardianName || '').trim()
+  const guardianPhone = String(body.guardianPhone || '').trim()
+  const guardianAddress = String(body.guardianAddress || '').trim()
+  const status = ['active', 'graduated', 'transferred', 'withdrawn'].includes(body.status) ? body.status : 'active'
+  const passportPhoto = String(body.passportPhoto || '').trim()
+  if (!surname || !firstName || !gender || !className || !section) {
+    return { error: 'Surname, first name, gender, class and section are required.' }
+  }
+  if (!['Male', 'Female', 'Other'].includes(gender)) return { error: 'Choose a valid gender.' }
+  if (passportPhoto && passportPhoto.length > 500000) return { error: 'Passport photo is too large.' }
+  return { value: { surname, firstName, otherNames, gender, dateOfBirth, admissionNumber, className, section, admissionDate, passportPhoto, guardianName, guardianPhone, guardianAddress, status } }
+}
+
+function studentAdmissionFormat(schoolId) {
+  return getSetting(schoolId, 'student_admission_format') || '{SCHOOL}-{YEAR}-{SEQ}'
+}
+
+function nextAdmissionNumber(schoolId) {
+  const school = rows('SELECT name, slug FROM schools WHERE id = ?', [schoolId])[0]
+  const schoolCode = String(school?.slug || 'SCH').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'SCH'
+  const year = String(new Date().getFullYear())
+  const numbers = rows('SELECT admission_number FROM student_records WHERE school_id = ?', [schoolId])
+    .map((row) => String(row.admission_number || '').trim())
+  let sequence = numbers.length + 1
+  let candidate = ''
+  do {
+    const padded = String(sequence).padStart(4, '0')
+    candidate = studentAdmissionFormat(schoolId)
+      .replace(/\{SCHOOL\}/gi, schoolCode)
+      .replace(/\{YEAR\}/gi, year)
+      .replace(/\{SEQ\}/gi, padded)
+      .trim()
+    sequence += 1
+  } while (numbers.some((number) => number.toUpperCase() === candidate.toUpperCase()))
+  return candidate
+}
+
+app.get('/api/students', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const search = String(request.query.search || '').trim().toLowerCase()
+  const className = String(request.query.className || '').trim().toLowerCase()
+  const gender = String(request.query.gender || '').trim().toLowerCase()
+  const status = String(request.query.status || '').trim().toLowerCase()
+  let records = rows('SELECT * FROM student_records WHERE school_id = ? ORDER BY surname COLLATE NOCASE, first_name COLLATE NOCASE', [schoolId])
+    .map(studentPublic)
+  records = records.filter((record) => {
+    const name = `${record.surname} ${record.firstName} ${record.otherNames}`.toLowerCase()
+    return (!search || name.includes(search) || record.admissionNumber.toLowerCase().includes(search))
+      && (!className || record.className.toLowerCase() === className)
+      && (!gender || record.gender.toLowerCase() === gender)
+      && (!status || record.status.toLowerCase() === status)
+  })
+  response.json({ students: records, admissionFormat: studentAdmissionFormat(schoolId) })
+})
+
+app.put('/api/students/admission-format', authenticate, requireRole('Admin'), (request, response) => {
+  const format = String(request.body?.format || '').trim().slice(0, 100)
+  if (!format || !/\{SEQ\}/i.test(format)) return response.status(400).json({ error: 'Admission format must include {SEQ}.' })
+  if (!/\{(SCHOOL|YEAR|SEQ)\}/gi.test(format)) return response.status(400).json({ error: 'Use {SCHOOL}, {YEAR}, and/or {SEQ} placeholders.' })
+  putSetting(request.user.schoolId, 'student_admission_format', format)
+  response.json({ admissionFormat: format })
+})
+
+app.post('/api/students', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const cleaned = cleanStudentBody(request.body || {}, schoolId)
+  if (cleaned.error) return response.status(400).json({ error: cleaned.error })
+  const value = cleaned.value
+  const admissionNumber = value.admissionNumber || nextAdmissionNumber(schoolId)
+  const duplicate = rows('SELECT id FROM student_records WHERE school_id = ? AND lower(admission_number) = lower(?)', [schoolId, admissionNumber])
+  if (duplicate.length) return response.status(409).json({ error: 'Admission number already exists in this school.' })
+  const id = crypto.randomUUID()
+  const now = new Date().toISOString()
+  run(`INSERT INTO student_records (id, school_id, surname, first_name, other_names, gender, date_of_birth, admission_number, class_name, section, admission_date, passport_photo, guardian_name, guardian_phone, guardian_address, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, schoolId, value.surname, value.firstName, value.otherNames, value.gender, value.dateOfBirth, admissionNumber, value.className, value.section, value.admissionDate, value.passportPhoto, value.guardianName, value.guardianPhone, value.guardianAddress, value.status, now, now])
+  response.status(201).json({ student: studentPublic(rows('SELECT * FROM student_records WHERE id = ? AND school_id = ?', [id, schoolId])[0]) })
+})
+
+app.put('/api/students/:id', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const existing = rows('SELECT * FROM student_records WHERE id = ? AND school_id = ?', [request.params.id, schoolId])[0]
+  if (!existing) return response.status(404).json({ error: 'Student not found.' })
+  const cleaned = cleanStudentBody(request.body || {}, schoolId)
+  if (cleaned.error) return response.status(400).json({ error: cleaned.error })
+  const value = cleaned.value
+  const admissionNumber = value.admissionNumber || existing.admission_number
+  const duplicate = rows('SELECT id FROM student_records WHERE school_id = ? AND lower(admission_number) = lower(?) AND id != ?', [schoolId, admissionNumber, existing.id])
+  if (duplicate.length) return response.status(409).json({ error: 'Admission number already exists in this school.' })
+  const now = new Date().toISOString()
+  run(`UPDATE student_records SET surname=?, first_name=?, other_names=?, gender=?, date_of_birth=?, admission_number=?, class_name=?, section=?, admission_date=?, passport_photo=?, guardian_name=?, guardian_phone=?, guardian_address=?, status=?, updated_at=? WHERE id=? AND school_id=?`,
+    [value.surname, value.firstName, value.otherNames, value.gender, value.dateOfBirth, admissionNumber, value.className, value.section, value.admissionDate, value.passportPhoto, value.guardianName, value.guardianPhone, value.guardianAddress, value.status, now, existing.id, schoolId])
+  response.json({ student: studentPublic(rows('SELECT * FROM student_records WHERE id = ? AND school_id = ?', [existing.id, schoolId])[0]) })
+})
+
 app.post('/api/exams', authenticate, requireRole('Admin'), (request, response) => {
   const { title, subject, date, time, duration, questions, classSection = '' } = request.body || {}
   if (!title || !subject || !date || !time) return response.status(400).json({ error: 'Title, subject, date, and time are required.' })
@@ -3104,6 +3221,17 @@ async function start() {
   db.run('CREATE TABLE IF NOT EXISTS questions (id TEXT PRIMARY KEY, school_id TEXT NOT NULL, exam_id TEXT, subject TEXT NOT NULL, text TEXT NOT NULL, options TEXT NOT NULL, answer INTEGER NOT NULL, created_at INTEGER NOT NULL)')
   db.run('CREATE TABLE IF NOT EXISTS submissions (id TEXT PRIMARY KEY, school_id TEXT NOT NULL, exam_id TEXT NOT NULL, student_id TEXT NOT NULL, score INTEGER NOT NULL, total INTEGER NOT NULL, submitted_at TEXT NOT NULL)')
   db.run("CREATE TABLE IF NOT EXISTS subject_settings (school_id TEXT NOT NULL, subject TEXT NOT NULL, duration INTEGER NOT NULL DEFAULT 30, approved INTEGER NOT NULL DEFAULT 0, approved_at TEXT, status TEXT NOT NULL DEFAULT 'pending', rejection_reason TEXT, review_comment TEXT, submitted_by TEXT, PRIMARY KEY (school_id, subject))")
+  db.run(`CREATE TABLE IF NOT EXISTS student_records (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, surname TEXT NOT NULL, first_name TEXT NOT NULL,
+    other_names TEXT NOT NULL DEFAULT '', gender TEXT NOT NULL, date_of_birth TEXT NOT NULL DEFAULT '',
+    admission_number TEXT NOT NULL, class_name TEXT NOT NULL, section TEXT NOT NULL,
+    admission_date TEXT NOT NULL DEFAULT '', passport_photo TEXT NOT NULL DEFAULT '',
+    guardian_name TEXT NOT NULL DEFAULT '', guardian_phone TEXT NOT NULL DEFAULT '',
+    guardian_address TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  )`)
+  db.run('CREATE UNIQUE INDEX IF NOT EXISTS student_records_school_admission ON student_records (school_id, admission_number)')
+  db.run('CREATE INDEX IF NOT EXISTS student_records_school_status ON student_records (school_id, status)')
   db.run('CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL)')
   db.run('CREATE TABLE IF NOT EXISTS exam_starts (exam_id TEXT NOT NULL, student_id TEXT NOT NULL, school_id TEXT NOT NULL, started_at INTEGER NOT NULL, PRIMARY KEY (exam_id, student_id))')
   db.run('CREATE TABLE IF NOT EXISTS ai_usage (user_id TEXT NOT NULL, school_id TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day))')

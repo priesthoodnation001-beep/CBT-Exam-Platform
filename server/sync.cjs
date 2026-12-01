@@ -98,6 +98,17 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
       try { exec(`ALTER TABLE ${table} ADD COLUMN updated_at TEXT`) } catch { /* column already exists */ }
       exec(`UPDATE ${table} SET updated_at = ? WHERE updated_at IS NULL`, [new Date().toISOString()])
     }
+    exec(`CREATE TABLE IF NOT EXISTS student_records (
+      id TEXT PRIMARY KEY, school_id TEXT NOT NULL, surname TEXT NOT NULL, first_name TEXT NOT NULL,
+      other_names TEXT NOT NULL DEFAULT '', gender TEXT NOT NULL, date_of_birth TEXT NOT NULL DEFAULT '',
+      admission_number TEXT NOT NULL, class_name TEXT NOT NULL, section TEXT NOT NULL,
+      admission_date TEXT NOT NULL DEFAULT '', passport_photo TEXT NOT NULL DEFAULT '',
+      guardian_name TEXT NOT NULL DEFAULT '', guardian_phone TEXT NOT NULL DEFAULT '',
+      guardian_address TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    )`)
+    exec('CREATE UNIQUE INDEX IF NOT EXISTS student_records_school_admission ON student_records (school_id, admission_number)')
+    exec('CREATE INDEX IF NOT EXISTS student_records_school_status ON student_records (school_id, status)')
     for (const column of ["status TEXT NOT NULL DEFAULT 'pending'", 'rejection_reason TEXT', 'review_comment TEXT', 'submitted_by TEXT']) {
       try { exec(`ALTER TABLE subject_settings ADD COLUMN ${column}`) } catch { /* column already exists */ }
     }
@@ -108,7 +119,7 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
     try { exec('ALTER TABLE questions ADD COLUMN images TEXT') } catch { /* column already exists */ }
     try { exec('ALTER TABLE submissions ADD COLUMN time_spent INTEGER') } catch { /* column already exists */ }
     exec('CREATE TABLE IF NOT EXISTS tombstones (school_id TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, deleted_at TEXT NOT NULL, PRIMARY KEY (school_id, kind, key))')
-    const where = { users: 'id = NEW.id', exams: 'id = NEW.id', questions: 'id = NEW.id', subject_settings: 'school_id = NEW.school_id AND subject = NEW.subject' }
+    const where = { users: 'id = NEW.id', exams: 'id = NEW.id', questions: 'id = NEW.id', subject_settings: 'school_id = NEW.school_id AND subject = NEW.subject', student_records: 'id = NEW.id' }
     for (const [table, match] of Object.entries(where)) {
       exec(`CREATE TRIGGER IF NOT EXISTS ${table}_touch_insert AFTER INSERT ON ${table} WHEN NEW.updated_at IS NULL BEGIN UPDATE ${table} SET updated_at = ${NOW_SQL} WHERE ${match}; END`)
       exec(`CREATE TRIGGER IF NOT EXISTS ${table}_touch_update AFTER UPDATE ON ${table} WHEN NEW.updated_at IS OLD.updated_at BEGIN UPDATE ${table} SET updated_at = ${NOW_SQL} WHERE ${match}; END`)
@@ -127,6 +138,7 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
     const after = since || ''
     const changes = {
       users: rows(`SELECT id, role, name, username, password_hash AS passwordHash, student_id AS studentId, class_section AS classSection, deleted, updated_at AS updatedAt FROM users WHERE school_id = ? AND role IN ${SYNCED_ROLES} AND updated_at >= ?`, [schoolId, after]),
+      studentRecords: rows(`SELECT id, surname, first_name AS firstName, other_names AS otherNames, gender, date_of_birth AS dateOfBirth, admission_number AS admissionNumber, class_name AS className, section, admission_date AS admissionDate, passport_photo AS passportPhoto, guardian_name AS guardianName, guardian_phone AS guardianPhone, guardian_address AS guardianAddress, status, created_at AS createdAt, updated_at AS updatedAt FROM student_records WHERE school_id = ? AND updated_at >= ?`, [schoolId, after]),
       exams: rows('SELECT id, title, subject, date, time, duration, questions, status, class_section AS classSection, shuffle, student_ids AS studentIds, updated_at AS updatedAt FROM exams WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
       subjects: rows('SELECT subject, duration, approved, approved_at AS approvedAt, status, rejection_reason AS rejectionReason, review_comment AS reviewComment, submitted_by AS submittedBy, updated_at AS updatedAt FROM subject_settings WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
       questions: rows('SELECT id, exam_id AS examId, subject, text, options, answer, images, created_at AS createdAt, updated_at AS updatedAt FROM questions WHERE school_id = ? AND updated_at >= ?', [schoolId, after]),
@@ -142,7 +154,7 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
   }
 
   function count(changes) {
-    return ['users', 'exams', 'subjects', 'questions', 'drafts', 'submissions', 'tombstones'].reduce((sum, name) => sum + (changes[name]?.length || 0), 0)
+    return ['users', 'studentRecords', 'exams', 'subjects', 'questions', 'drafts', 'submissions', 'tombstones'].reduce((sum, name) => sum + (changes[name]?.length || 0), 0)
   }
 
   // Merge changes from the other side into this school. skewMs is added to the other side's times.
@@ -216,7 +228,27 @@ module.exports = function createSync({ rows, exec, persist, diagramDir = () => '
         stats.applied += 1
       }
 
-      // 3. exams
+      // 3. student records
+      for (const student of list(incoming?.studentRecords)) {
+        const updatedAt = shift(student.updatedAt)
+        if (!updatedAt || !text(student.id, 100) || !text(student.surname, 100) || !text(student.firstName, 100) || !text(student.admissionNumber, 100)) { stats.skipped += 1; continue }
+        const existing = rows('SELECT updated_at FROM student_records WHERE id = ? AND school_id = ?', [student.id, schoolId]).at(0)
+        if (existing && updatedAt <= existing.updated_at) { stats.skipped += 1; continue }
+        const admissionNumber = text(student.admissionNumber, 100).toUpperCase()
+        const clash = rows('SELECT id FROM student_records WHERE school_id = ? AND lower(admission_number) = lower(?) AND id != ?', [schoolId, admissionNumber, student.id]).length
+        if (clash) { stats.conflicts += 1; continue }
+        if (existing) {
+          exec(`UPDATE student_records SET surname=?, first_name=?, other_names=?, gender=?, date_of_birth=?, admission_number=?, class_name=?, section=?, admission_date=?, passport_photo=?, guardian_name=?, guardian_phone=?, guardian_address=?, status=?, updated_at=? WHERE id=? AND school_id=?`,
+            [text(student.surname, 100), text(student.firstName, 100), text(student.otherNames, 100), text(student.gender, 20), text(student.dateOfBirth, 20), admissionNumber, text(student.className, 100), text(student.section, 100), text(student.admissionDate, 20), text(student.passportPhoto, 500000), text(student.guardianName, 200), text(student.guardianPhone, 50), text(student.guardianAddress, 500), text(student.status, 20), updatedAt, student.id, schoolId])
+        } else {
+          exec(`INSERT INTO student_records (id, school_id, surname, first_name, other_names, gender, date_of_birth, admission_number, class_name, section, admission_date, passport_photo, guardian_name, guardian_phone, guardian_address, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [student.id, schoolId, text(student.surname, 100), text(student.firstName, 100), text(student.otherNames, 100), text(student.gender, 20), text(student.dateOfBirth, 20), admissionNumber, text(student.className, 100), text(student.section, 100), text(student.admissionDate, 20), text(student.passportPhoto, 500000), text(student.guardianName, 200), text(student.guardianPhone, 50), text(student.guardianAddress, 500), text(student.status, 20), text(student.createdAt, 50) || updatedAt, updatedAt])
+        }
+        stats.applied += 1
+      }
+
+      // 4. exams
       for (const exam of list(incoming?.exams)) {
         const updatedAt = shift(exam.updatedAt)
         if (!updatedAt || !text(exam.id, 100) || !text(exam.title, 300)) { stats.skipped += 1; continue }

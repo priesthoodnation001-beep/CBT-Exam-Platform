@@ -68,6 +68,28 @@ button { cursor: pointer; }
 .csv-import-panel { margin-bottom: 18px; padding: 20px 22px; background: #edf5ee; border: 1px solid #dceadd; border-radius: 8px; }.csv-import-heading { display: flex; align-items: start; justify-content: space-between; gap: 18px; }.csv-import-heading h3 { margin: 8px 0 5px; color: #29473b; font: 600 17px Georgia, serif; }.csv-import-heading p:last-child { margin: 0; color: #718279; font-size: 11px; }.csv-file-button { display: inline-flex; align-items: center; margin-top: 17px; padding: 10px 14px; border: 1px solid #cfe0d0; border-radius: 6px; color: #315847; background: #fff; font-size: 11px; font-weight: 700; }.csv-file-button input { display: none; }.csv-summary { display: flex; gap: 16px; margin-top: 16px; color: #5c8167; font-size: 10px; }.csv-preview { margin: 10px 0 15px; background: #fff; border: 1px solid #dfe9df; border-radius: 6px; overflow: hidden; }.csv-row { display: grid; grid-template-columns: 1fr 1fr 110px; gap: 12px; padding: 10px 13px; border-bottom: 1px solid #edf0ec; color: #456054; font-size: 11px; }.csv-row:last-child { border-bottom: 0; }.csv-row strong { color: #6e7f75; font-size: 10px; }.csv-row small { font-size: 9px; }.csv-ok { color: #4c9661; }.csv-error { color: #b45b51; }
 .account-row { grid-template-columns: 1.35fr .75fr 1fr .7fr .65fr; }.account-row .delete-button { justify-self: start; }
 @media (max-width: 560px) { .csv-import-heading { display: block; }.csv-import-heading .secondary-button { margin-top: 14px; }.csv-row { grid-template-columns: 1fr; gap: 4px; }.account-row { min-width: 650px; } }
+
+.student-db-actions { display: flex; gap: 8px; }
+.student-db-format { display: grid; grid-template-columns: minmax(220px, 1fr) auto; align-items: end; gap: 10px; margin-bottom: 14px; padding: 14px; background: #fff; border: 1px solid #e2e9e1; border-radius: 8px; }
+.student-db-format label { display: grid; gap: 6px; color: #607369; font-size: 10px; font-weight: 700; }
+.student-db-format input { border: 1px solid #dce6dd; border-radius: 5px; padding: 10px; }
+.student-db-format small { grid-column: 1 / -1; color: #8c9990; }
+.student-db-import { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 10px; margin-bottom: 14px; padding: 16px; background: #edf5ee; border: 1px solid #dceadd; border-radius: 8px; }
+.student-db-import > div { display: grid; gap: 3px; color: #29473b; }.student-db-import small { color: #718279; }
+.student-db-import .csv-preview { grid-column: 1 / -1; margin: 4px 0 0; }.student-db-import > .primary-button { grid-column: 1 / -1; justify-self: start; }
+.student-db-filters { display: grid; grid-template-columns: 2fr repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+.student-db-filters input, .student-db-filters select { width: 100%; border: 1px solid #dce6dd; border-radius: 5px; background: #fff; padding: 10px; }
+.student-db-row { display: grid; grid-template-columns: 1.5fr 1fr 1.4fr .7fr .9fr; gap: 12px; align-items: center; padding: 12px 16px; border-top: 1px solid #edf0ec; color: #62746a; font-size: 11px; }
+.student-db-head { border-top: 0; background: #f8faf7; color: #9aa79e; text-transform: uppercase; letter-spacing: 1px; font-size: 9px; }
+.student-db-actions-inline { display: flex; gap: 6px; }.student-db-actions-inline button { border: 0; background: none; color: #4a8762; font-size: 10px; cursor: pointer; }
+.student-db-pagination { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 12px; color: #718279; font-size: 11px; }
+@media (max-width: 560px) {
+  .student-db-actions { width: 100%; }.student-db-actions button { flex: 1; }
+  .student-db-format { grid-template-columns: 1fr; }.student-db-format small { grid-column: auto; }
+  .student-db-import { grid-template-columns: 1fr; }.student-db-import .secondary-button, .student-db-import .csv-file-button { justify-self: start; }
+  .student-db-filters { grid-template-columns: 1fr; }.student-db-table { overflow-x: auto; }.student-db-row { min-width: 760px; }
+  .student-record-form .form-grid { grid-template-columns: 1fr; }
+}
 .back-link { border: 0; background: none; color: #83938a; padding: 0; margin-bottom: 28px; font-size: 11px; }.back-link:hover { color: #315847; }.approval-actions { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; }.approval-actions .delete-button { white-space: nowrap; }
 .approval-card { flex-wrap: wrap; align-items: flex-start; }
 .approval-card-main { min-width: 260px; }

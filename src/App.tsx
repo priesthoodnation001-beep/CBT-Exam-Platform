@@ -25,10 +25,11 @@ import { API_BASE } from './apiBase'
 import './App.css'
 import './mobile.css'
 import PasswordInput from './PasswordInput'
+import StudentDatabase from './StudentDatabase'
 
 type Role = 'Admin' | 'Teacher' | 'Student'
 type EntryPage = 'home' | 'login' | 'register' | 'sms'
-type Tab = 'Overview' | 'Accounts' | 'Teachers' | 'Students' | 'Schedule' | 'Approvals' | 'Archived' | 'Questions' | 'My exams' | 'Results' | 'Billing' | 'Appearance' | 'Profile'
+type Tab = 'Overview' | 'Accounts' | 'Teachers' | 'Students' | 'Student Database' | 'Schedule' | 'Approvals' | 'Archived' | 'Questions' | 'My exams' | 'Results' | 'Billing' | 'Appearance' | 'Profile'
 const roleValue = (value: string | null | undefined): Role | null => value?.toLowerCase() === 'admin' ? 'Admin' : value?.toLowerCase() === 'teacher' ? 'Teacher' : value?.toLowerCase() === 'student' ? 'Student' : null
 const appRole: Role | null = roleValue(new URLSearchParams(window.location.search).get('appRole')) || roleValue(import.meta.env.VITE_APP_ROLE)
 type Account = { id: string; role: Role; name: string; username?: string; studentId?: string; classSection?: string; schoolName?: string; schoolSlug?: string }
@@ -513,7 +514,7 @@ function AppInner() {
   const isTeacher = session.role === 'Teacher'
   const isStudent = session.role === 'Student'
   const centre = session.schoolName || 'Your school'
-  const navItems: Tab[] = isAdmin ? ['Overview', 'Accounts', 'Teachers', 'Students', 'Schedule', 'Approvals', 'Archived', 'Results', 'Billing', 'Appearance', 'Profile'] : isTeacher ? ['Overview', 'Questions', 'My exams', 'Profile'] : ['Overview', 'My exams']
+  const navItems: Tab[] = isAdmin ? ['Overview', 'Accounts', 'Teachers', 'Students', 'Student Database', 'Schedule', 'Approvals', 'Archived', 'Results', 'Billing', 'Appearance', 'Profile'] : isTeacher ? ['Overview', 'Questions', 'My exams', 'Profile'] : ['Overview', 'My exams']
   const examQuestions = activeExam ? data.questions.filter((question) => question.examId === activeExam.id || (!question.examId && question.subject === activeExam.subject)) : []
 
   return (
@@ -543,6 +544,7 @@ function AppInner() {
             </button>}
             {tab === 'Overview' && <Overview session={session} data={data} centre={centre} setTab={setTab} setActiveExam={beginExam} token={token} showNotice={showNotice} />}
             {['Accounts', 'Teachers', 'Students'].includes(tab) && isAdmin && <AccountsPanel accounts={data.users} token={token} selectedRole={tab === 'Teachers' ? 'Teacher' : tab === 'Students' ? 'Student' : null} onSelectRole={(role) => setTab(role === 'Teacher' ? 'Teachers' : 'Students')} showForm={showAccountForm} setShowForm={setShowAccountForm} addAccount={addAccount} updateAccount={updateAccount} deleteAccount={deleteAccount} refresh={refresh} showNotice={showNotice} />}
+            {tab === 'Student Database' && isAdmin && <StudentDatabase token={token} showNotice={showNotice} />}
             {tab === 'Schedule' && isAdmin && <ExamSchedule exams={data.exams} students={data.users.filter((account) => account.role === 'Student').map((account) => ({ id: account.id, name: account.name, studentId: account.studentId || '', classSection: account.classSection || '' }))} classes={Array.from(new Set(data.users.filter((account) => account.role === 'Student' && account.classSection).map((account) => account.classSection as string)))} showForm={showExamForm} setShowForm={setShowExamForm} addExam={addExam} deleteExam={deleteExam} />}
             {tab === 'Questions' && isTeacher && <SubjectQuestionWizard questions={data.questions} exams={data.exams} submissions={data.teacherSubjects} token={token} refresh={refresh} showNotice={showNotice} aiReady={data.aiReady} aiRemaining={data.aiRemaining} />}
             {tab === 'My exams' && <ExamList exams={data.exams} student={isStudent} centre={centre} start={(exam) => { beginExam(exam); setSelectedAnswers({}); setSubmitted(false) }} />}

@@ -24,6 +24,7 @@ type Props = {
 const ICONS: Record<string, string> = {
   Overview: 'M3 11l9-7 9 7 M5 10v10h14V10 M10 20v-6h4v6',
   Accounts: 'M16 20v-1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v1 M10 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M20 20v-1a3 3 0 0 0-2-2.8 M16 5.2a3 3 0 0 1 0 5.6',
+  'Student Database': 'M4 4h16v16H4z M8 8h8 M8 12h8 M8 16h5',
   Schedule: 'M4 6h16v14H4z M4 10h16 M8 3v4 M16 3v4',
   'My exams': 'M6 3h9l4 4v14H6z M14 3v5h5 M9 13h6 M9 17h6',
   Questions: 'M12 3a6 6 0 0 0-3.5 10.9V16h7v-2.1A6 6 0 0 0 12 3z M9.5 19h5 M10.5 21.5h3',
