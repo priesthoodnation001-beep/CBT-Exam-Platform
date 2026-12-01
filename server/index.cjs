@@ -43,7 +43,7 @@ app.use(express.json({ limit: '1mb', verify: (request, _response, buffer) => { r
 app.use((request, response, next) => {
   response.setHeader('Access-Control-Allow-Origin', '*')
   response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
-  response.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+  response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
   if (request.method === 'OPTIONS') return response.sendStatus(204)
   next()
 })
@@ -550,17 +550,62 @@ function recordFailure(key) {
 // Who has been talking to this server recently (kept in memory only).
 const presence = new Map()
 
+function smsEnabled(schoolId) {
+  return getSetting(schoolId, 'sms_enabled') !== 'false'
+}
+
+function isCreatorSmsSetupRoute(method, pathname) {
+  return (pathname === '/api/sms/setup' && method === 'GET') ||
+    (pathname === '/api/sms/profile' && method === 'PUT') ||
+    (pathname === '/api/sms/settings' && method === 'PUT') ||
+    (pathname === '/api/sms/academic-sessions' && method === 'POST') ||
+    (/^\/api\/sms\/academic-sessions\/[^/]+\/current$/.test(pathname) && method === 'PUT') ||
+    (/^\/api\/sms\/academic-sessions\/[^/]+$/.test(pathname) && method === 'DELETE') ||
+    (pathname === '/api/sms/academic-terms' && method === 'POST') ||
+    (/^\/api\/sms\/academic-terms\/[^/]+$/.test(pathname) && method === 'PUT') ||
+    (/^\/api\/sms\/academic-terms\/[^/]+\/current$/.test(pathname) && method === 'PUT') ||
+    (/^\/api\/sms\/academic-terms\/[^/]+$/.test(pathname) && method === 'DELETE') ||
+    (pathname === '/api/sms/classes' && method === 'POST') ||
+    (/^\/api\/sms\/classes\/[^/]+$/.test(pathname) && method === 'PUT') ||
+    (/^\/api\/sms\/classes\/[^/]+\/students$/.test(pathname) && method === 'POST') ||
+    (pathname === '/api/sms/subjects' && method === 'POST') ||
+    (/^\/api\/sms\/classes\/[^/]+\/subjects$/.test(pathname) && method === 'POST') ||
+    (pathname === '/api/sms/assignments' && method === 'POST') ||
+    (/^\/api\/sms\/assignments\/[^/]+$/.test(pathname) && method === 'DELETE')
+}
+
 function authenticate(request, response, next) {
   const token = String(request.headers.authorization || '').replace('Bearer ', '')
   const session = token ? rows('SELECT * FROM sessions WHERE token_hash = ? AND expires_at > ?', [hashToken(token), Date.now()]).at(0) : undefined
-  const user = session ? loadUser(session.user_id) : undefined
+  const creatorSmsSession = !session && token
+    ? rows('SELECT school_id, admin_user_id FROM creator_sms_sessions WHERE token_hash = ? AND expires_at > ?', [hashToken(token), Date.now()]).at(0)
+    : undefined
+  if (creatorSmsSession && !isCreatorSmsSetupRoute(request.method, request.path)) {
+    return response.status(403).json({ error: 'This temporary Creator session is limited to School Management setup.' })
+  }
+  const user = session ? loadUser(session.user_id) : creatorSmsSession ? loadUser(creatorSmsSession.admin_user_id) : undefined
   if (!user) return response.status(401).json({ error: 'Your session has expired. Please sign in again.' })
+  if (creatorSmsSession && (user.role !== 'Admin' || user.school_id !== creatorSmsSession.school_id)) {
+    return response.status(401).json({ error: 'This temporary Creator session is no longer valid.' })
+  }
+  const isSmsRequest = request.path === '/api/sms' || request.path.startsWith('/api/sms/') ||
+    request.path === '/api/students' || request.path.startsWith('/api/students/')
+  if (!creatorSmsSession && isSmsRequest && !smsEnabled(user.school_id)) {
+    return response.status(403).json({ error: 'School Management is disabled for this school by the platform owner.' })
+  }
   const submittingExam = request.method === 'POST' && request.path === '/api/submissions'
   if (user.role === 'Student' && !submittingExam && !studentHasExamAccess(user.id, user.school_id)) {
     return response.status(403).json({ error: STUDENT_EXAM_ACCESS_ERROR })
   }
   request.user = { ...publicUser(user), schoolId: user.school_id }
   request.token = token
+  if (creatorSmsSession) {
+    response.once('finish', () => {
+      if (response.statusCode < 400 && request.method !== 'GET') {
+        creatorLog('creator-sms-setup', `${user.school_name}: ${request.method} ${request.path}`)
+      }
+    })
+  }
   const before = presence.get(user.id)
   const nowMs = Date.now()
   let persistedAt = before?.persistedAt || 0
@@ -653,6 +698,9 @@ app.post('/api/login', async (request, response) => {
   if (!accepts(user)) {
     recordFailure(key)
     return response.status(401).json({ error: notice || (role === 'Student' ? 'Student ID not found.' : 'Username or password is incorrect.') })
+  }
+  if (request.body?.product === 'sms' && !smsEnabled(user.school_id)) {
+    return response.status(403).json({ error: 'School Management is disabled for this school by the platform owner.' })
   }
   if (role === 'Student' && !studentHasExamAccess(user.id, user.school_id)) {
     return response.status(403).json({ error: STUDENT_EXAM_ACCESS_ERROR })
@@ -993,16 +1041,59 @@ const defaultSmsSettings = () => {
     academicYear: `${year}/${year + 1}`,
     terms: ['First Term', 'Second Term', 'Third Term'],
     currentTerm: 'First Term',
+    scoreComponents: [
+      { name: 'First test', kind: 'continuous', weight: 20 },
+      { name: 'Second test', kind: 'continuous', weight: 20 },
+      { name: 'Exam', kind: 'exam', weight: 60 }
+    ],
     caWeight: 40,
     examWeight: 60,
     gradeBands: [
-      { grade: 'A', minimum: 80, remark: 'Excellent' },
-      { grade: 'B', minimum: 70, remark: 'Very good' },
-      { grade: 'C', minimum: 60, remark: 'Good' },
-      { grade: 'D', minimum: 50, remark: 'Pass' },
-      { grade: 'F', minimum: 0, remark: 'Needs improvement' }
+      { grade: 'A', minimum: 70, maximum: 100, remark: 'Excellent' },
+      { grade: 'B', minimum: 60, maximum: 69, remark: 'Very good' },
+      { grade: 'C', minimum: 50, maximum: 59, remark: 'Good' },
+      { grade: 'D', minimum: 45, maximum: 49, remark: 'Fair' },
+      { grade: 'E', minimum: 40, maximum: 44, remark: 'Pass' },
+      { grade: 'F', minimum: 0, maximum: 39, remark: 'Needs improvement' }
     ]
   }
+}
+
+function normalizeSmsGradeBands(value) {
+  if (!Array.isArray(value) || !value.length) return null
+  const legacy = value.some((band) => !Number.isFinite(Number(band.maximum)))
+  const sorted = value.map((band) => ({
+    grade: String(band.grade || '').trim().slice(0, 10),
+    minimum: Number(band.minimum),
+    maximum: Number(band.maximum),
+    remark: String(band.remark || '').trim().slice(0, 100)
+  })).sort((first, second) => second.minimum - first.minimum)
+  if (legacy) {
+    for (let index = 0; index < sorted.length; index += 1) {
+      sorted[index].maximum = index === 0 ? 100 : sorted[index - 1].minimum - 1
+    }
+  }
+  const ascending = [...sorted].sort((first, second) => first.minimum - second.minimum)
+  const invalid = ascending.some((band, index) => !band.grade || !Number.isInteger(band.minimum) ||
+    !Number.isInteger(band.maximum) || band.minimum < 0 || band.maximum > 100 ||
+    band.maximum < band.minimum || (index === 0 ? band.minimum !== 0 : band.minimum !== ascending[index - 1].maximum + 1))
+  if (invalid || ascending[ascending.length - 1].maximum !== 100 ||
+      new Set(sorted.map((band) => band.grade.toLowerCase())).size !== sorted.length) return null
+  return sorted
+}
+
+function normalizeSmsScoreComponents(value) {
+  if (!Array.isArray(value) || !value.length || value.length > 10) return null
+  const components = value.map((item) => ({
+    name: String(item.name || '').trim().slice(0, 40),
+    kind: item.kind === 'exam' ? 'exam' : item.kind === 'continuous' ? 'continuous' : '',
+    weight: Number(item.weight)
+  }))
+  if (components.some((item) => !item.name || !item.kind || !Number.isFinite(item.weight) || item.weight < 0) ||
+      new Set(components.map((item) => item.name.toLowerCase())).size !== components.length ||
+      !components.some((item) => item.kind === 'exam') ||
+      Math.abs(components.reduce((sum, item) => sum + item.weight, 0) - 100) > 0.001) return null
+  return components
 }
 
 function getSmsSettings(schoolId) {
@@ -1010,21 +1101,36 @@ function getSmsSettings(schoolId) {
     const saved = JSON.parse(getSetting(schoolId, 'sms_config'))
     const defaults = defaultSmsSettings()
     const terms = Array.isArray(saved?.terms) ? saved.terms : []
-    const gradeBands = Array.isArray(saved?.gradeBands) ? saved.gradeBands : []
+    const gradeBands = normalizeSmsGradeBands(saved?.gradeBands) || defaults.gradeBands
+    const scoreComponents = normalizeSmsScoreComponents(saved?.scoreComponents) ||
+      (Number.isFinite(saved?.caWeight) && Number.isFinite(saved?.examWeight)
+        ? [{ name: 'Continuous assessment', kind: 'continuous', weight: saved.caWeight }, { name: 'Exam', kind: 'exam', weight: saved.examWeight }]
+        : defaults.scoreComponents)
     if (typeof saved?.academicYear !== 'string' || saved.academicYear.length > 30 ||
         !terms.length || terms.length > 6 || terms.some((term) => typeof term !== 'string' || !term.trim()) ||
-        !terms.includes(saved.currentTerm) || !Number.isFinite(saved.caWeight) || !Number.isFinite(saved.examWeight) ||
-        saved.caWeight < 0 || saved.examWeight < 0 || Math.abs(saved.caWeight + saved.examWeight - 100) > 0.001 ||
-        !gradeBands.length || gradeBands.some((band) => typeof band.grade !== 'string' || !band.grade.trim() ||
-          !Number.isFinite(band.minimum) || band.minimum < 0 || band.minimum > 100) ||
-        gradeBands.some((band, index) => index > 0 && gradeBands[index - 1].minimum <= band.minimum) ||
-        gradeBands[gradeBands.length - 1].minimum !== 0 ||
-        new Set(gradeBands.map((band) => band.grade.toLowerCase())).size !== gradeBands.length ||
-        new Set(gradeBands.map((band) => band.minimum)).size !== gradeBands.length) return defaults
-    return { ...defaults, ...saved }
+        !terms.includes(saved.currentTerm)) return { ...defaults, scoreComponents, gradeBands }
+    const caWeight = scoreComponents.filter((item) => item.kind === 'continuous').reduce((sum, item) => sum + item.weight, 0)
+    const examWeight = scoreComponents.filter((item) => item.kind === 'exam').reduce((sum, item) => sum + item.weight, 0)
+    return { ...defaults, ...saved, terms, scoreComponents, caWeight, examWeight, gradeBands }
   } catch {
     return defaultSmsSettings()
   }
+}
+
+function updateCurrentSmsAcademicSettings(schoolId) {
+  const session = rows('SELECT id, name FROM sms_academic_sessions WHERE school_id = ? AND current = 1', [schoolId]).at(0)
+  if (!session) return
+  const terms = rows('SELECT id, name FROM sms_academic_terms WHERE school_id = ? AND session_id = ? ORDER BY created_at, name', [schoolId, session.id])
+  let currentTerm = terms.find((term) => rows('SELECT id FROM sms_academic_terms WHERE id = ? AND current = 1 AND school_id = ?', [term.id, schoolId]).length)
+  if (!currentTerm && terms.length) {
+    currentTerm = terms[0]
+    run('UPDATE sms_academic_terms SET current = 0, updated_at = ? WHERE school_id = ?', [new Date().toISOString(), schoolId])
+    run('UPDATE sms_academic_terms SET current = 1, updated_at = ? WHERE id = ? AND school_id = ?', [new Date().toISOString(), currentTerm.id, schoolId])
+  }
+  if (!currentTerm) return
+  const settings = getSmsSettings(schoolId)
+  putSetting(schoolId, 'sms_config', JSON.stringify({ ...settings, academicYear: session.name, terms: terms.map((term) => term.name), currentTerm: currentTerm.name }))
+  putSetting(schoolId, 'sms_config_updated_at', new Date().toISOString())
 }
 
 function smsAssignment(schoolId, userId, className, section, subject) {
@@ -1046,6 +1152,721 @@ function smsClassStudents(schoolId, className, section) {
     ORDER BY surname COLLATE NOCASE, first_name COLLATE NOCASE`, [schoolId, className, section])
 }
 
+function getSmsResultScope(schoolId, sessionId, termId, className, section, subject) {
+  const term = rows(`SELECT t.id, t.name, t.session_id AS sessionId, s.name AS academicYear
+    FROM sms_academic_terms t JOIN sms_academic_sessions s ON s.id = t.session_id AND s.school_id = t.school_id
+    WHERE t.id = ? AND t.session_id = ? AND t.school_id = ?`, [termId, sessionId, schoolId]).at(0)
+  const linkedSubject = rows(`SELECT id FROM sms_class_subjects
+    WHERE school_id = ? AND class_name = ? AND section = ? AND subject = ?`,
+  [schoolId, className, section, subject]).at(0)
+  if (!term || !linkedSubject) return null
+  return { schoolId, sessionId, termId, academicYear: term.academicYear, term: term.name, className, section, subject }
+}
+
+function getSmsResultSheet(scope, create = false) {
+  let sheet = rows(`SELECT * FROM sms_result_sheets WHERE school_id = ? AND term_id = ?
+    AND class_name = ? AND section = ? AND subject = ?`,
+  [scope.schoolId, scope.termId, scope.className, scope.section, scope.subject]).at(0)
+  if (!sheet && create) {
+    const now = new Date().toISOString()
+    const id = crypto.randomUUID()
+    run(`INSERT INTO sms_result_sheets (id, school_id, session_id, term_id, class_name, section, subject, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'not_started', ?, ?)`,
+    [id, scope.schoolId, scope.sessionId, scope.termId, scope.className, scope.section, scope.subject, now, now])
+    sheet = rows('SELECT * FROM sms_result_sheets WHERE id = ? AND school_id = ?', [id, scope.schoolId]).at(0)
+  }
+  return sheet
+}
+
+function getSmsResultPayload(scope, sheet) {
+  const settings = getSmsSettings(scope.schoolId)
+  const computation = getSmsComputationRun(scope.schoolId, scope.sessionId, scope.termId, scope.className, scope.section)
+  const entries = sheet ? rows(`SELECT student_id AS studentId, component_scores AS componentScores, status,
+    updated_by AS updatedBy, updated_at AS updatedAt FROM sms_result_entries
+    WHERE school_id = ? AND sheet_id = ?`, [scope.schoolId, sheet.id]) : []
+  const entryMap = new Map(entries.map((entry) => [entry.studentId, {
+    scores: JSON.parse(entry.componentScores || '{}'), status: entry.status, updatedAt: entry.updatedAt
+  }]))
+  const students = smsClassStudents(scope.schoolId, scope.className, scope.section).map((student) => ({
+    id: student.id, surname: student.surname, firstName: student.first_name, otherNames: student.other_names,
+    admissionNumber: student.admission_number, scores: entryMap.get(student.id)?.scores || {},
+    status: entryMap.get(student.id)?.status || ''
+  }))
+  return {
+    scope: { sessionId: scope.sessionId, termId: scope.termId, academicYear: scope.academicYear, term: scope.term,
+      className: scope.className, section: scope.section, subject: scope.subject },
+    published: computation?.status === 'published',
+    sheet: sheet ? { id: sheet.id, status: sheet.status, submittedBy: sheet.submitted_by, submittedAt: sheet.submitted_at,
+      unlockedBy: sheet.unlocked_by, unlockedAt: sheet.unlocked_at, published: computation?.status === 'published' }
+      : computation?.status === 'published' ? { id: '', status: 'not_started', published: true } : null,
+    components: settings.scoreComponents,
+    gradeBands: settings.gradeBands,
+    students
+  }
+}
+
+function defaultSmsReportSettings() {
+  return {
+    priceCreditsPerStudent: 1,
+    commentBands: [
+      { minimum: 70, maximum: 100, teacherComment: 'Excellent work. Keep it up.', principalComment: 'An excellent result.' },
+      { minimum: 60, maximum: 69, teacherComment: 'Very good effort. Keep improving.', principalComment: 'A very good performance.' },
+      { minimum: 50, maximum: 59, teacherComment: 'Good effort. More practice will help.', principalComment: 'Good progress; aim higher.' },
+      { minimum: 40, maximum: 49, teacherComment: 'Fair result. Please work harder.', principalComment: 'More effort is needed next term.' },
+      { minimum: 0, maximum: 39, teacherComment: 'Needs improvement. Please seek help and practise regularly.', principalComment: 'Please work closely with your teachers.' }
+    ],
+    affectiveTraits: ['Punctuality', 'Neatness', 'Honesty', 'Cooperation'],
+    psychomotorTraits: ['Sports', 'Handwriting', 'Drawing', 'Practical skills']
+  }
+}
+
+function normalizeSmsReportSettings(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const price = Number(value.priceCreditsPerStudent)
+  const comments = Array.isArray(value.commentBands) ? value.commentBands : []
+  const normalizeTraits = (traits) => Array.isArray(traits)
+    ? traits.map((trait) => String(trait || '').trim().slice(0, 60)) : []
+  const affectiveTraits = normalizeTraits(value.affectiveTraits)
+  const psychomotorTraits = normalizeTraits(value.psychomotorTraits)
+  const commentBands = comments.map((band) => ({
+    minimum: Number(band.minimum), maximum: Number(band.maximum),
+    teacherComment: String(band.teacherComment || '').trim().slice(0, 500),
+    principalComment: String(band.principalComment || '').trim().slice(0, 500)
+  }))
+  const validBands = commentBands.length > 0 && commentBands.length <= 10 &&
+    commentBands.every((band) => Number.isInteger(band.minimum) && Number.isInteger(band.maximum) &&
+      band.minimum >= 0 && band.maximum <= 100 && band.minimum <= band.maximum) &&
+    commentBands[0].maximum === 100 && commentBands[commentBands.length - 1].minimum === 0 &&
+    commentBands.every((band, index) => index === 0 || commentBands[index - 1].minimum === band.maximum + 1)
+  const validTraits = (traits) => traits.length > 0 && traits.length <= 20 &&
+    traits.every(Boolean) && new Set(traits.map((trait) => trait.toLowerCase())).size === traits.length
+  if (!Number.isSafeInteger(price) || price < 0 || price > 10000 || !validBands ||
+      !validTraits(affectiveTraits) || !validTraits(psychomotorTraits)) return null
+  return { priceCreditsPerStudent: price, commentBands, affectiveTraits, psychomotorTraits }
+}
+
+function getSmsReportSettings(schoolId) {
+  try {
+    const saved = JSON.parse(getSetting(schoolId, 'sms_report_config'))
+    return normalizeSmsReportSettings(saved) || defaultSmsReportSettings()
+  } catch {
+    return defaultSmsReportSettings()
+  }
+}
+
+function smsGradeFor(score, gradeBands) {
+  const band = gradeBands.find((item) => score >= Number(item.minimum) && score <= Number(item.maximum))
+  return band ? { grade: band.grade, remark: band.remark } : { grade: '', remark: '' }
+}
+
+function getSmsReportContext(schoolId, sessionId, termId, className, section) {
+  const term = rows(`SELECT t.id, t.name, t.session_id AS sessionId, t.start_date AS startDate,
+    t.end_date AS endDate, t.resumption_date AS resumptionDate, s.name AS academicYear
+    FROM sms_academic_terms t JOIN sms_academic_sessions s ON s.id = t.session_id AND s.school_id = t.school_id
+    WHERE t.id = ? AND t.session_id = ? AND t.school_id = ?`,
+  [termId, sessionId, schoolId]).at(0)
+  const schoolClass = rows(`SELECT id FROM sms_classes WHERE school_id = ? AND class_name = ?
+    AND CASE WHEN arm = '' THEN 'General' ELSE arm END = ?`, [schoolId, className, section]).at(0)
+  if (!term || !schoolClass) return null
+  const subjects = rows(`SELECT subject FROM sms_class_subjects
+    WHERE school_id = ? AND class_name = ? AND section = ? ORDER BY subject COLLATE NOCASE`,
+  [schoolId, className, section])
+  return { ...term, schoolId, className, section, subjects: subjects.map((item) => item.subject) }
+}
+
+function getSmsReportMissingSubjects(context) {
+  return context.subjects.flatMap((subject) => {
+    const sheet = rows(`SELECT id, status FROM sms_result_sheets WHERE school_id = ? AND term_id = ?
+      AND class_name = ? AND section = ? AND subject = ?`,
+    [context.schoolId, context.id, context.className, context.section, subject]).at(0)
+    let missingStudents = 0
+    if (sheet?.status === 'submitted') {
+      const activeIds = new Set(smsClassStudents(context.schoolId, context.className, context.section).map((student) => student.id))
+      const recordedIds = new Set(rows(`SELECT student_id AS studentId FROM sms_result_entries
+        WHERE school_id = ? AND sheet_id = ? AND status IN ('scored', 'absent', 'exempt')`,
+      [context.schoolId, sheet.id]).map((item) => item.studentId))
+      missingStudents = [...activeIds].filter((studentId) => !recordedIds.has(studentId)).length
+      if (!missingStudents) return []
+    }
+    const teachers = rows(`SELECT DISTINCT u.id, u.name FROM sms_teacher_assignments a
+      JOIN users u ON u.id = a.teacher_id AND u.school_id = a.school_id
+      WHERE a.school_id = ? AND a.class_name = ? AND a.section = ? AND a.subject = ?
+        AND a.active = 1 AND u.deleted = 0 ORDER BY u.name COLLATE NOCASE`,
+    [context.schoolId, context.className, context.section, subject]).map((teacher) => ({ id: teacher.id, name: teacher.name }))
+    if (!teachers.length) {
+      const classTeacher = rows(`SELECT u.id, u.name FROM sms_classes c JOIN users u
+        ON u.id = c.class_teacher_id AND u.school_id = c.school_id
+        WHERE c.school_id = ? AND c.class_name = ? AND c.arm = ? AND u.deleted = 0`,
+      [context.schoolId, context.className, context.section === 'General' ? '' : context.section]).at(0)
+      if (classTeacher) teachers.push({ id: classTeacher.id, name: classTeacher.name })
+    }
+    return [{ subject, status: sheet?.status === 'submitted' ? `submitted but ${missingStudents} active student(s) missing` : sheet?.status || 'not_started', teachers }]
+  })
+}
+
+function calculateSmsReport(context, allowMissing) {
+  const settings = getSmsSettings(context.schoolId)
+  const missingSubjects = getSmsReportMissingSubjects(context)
+  if (!context.subjects.length) return { error: 'Assign at least one subject to this class before computing results.' }
+  if (missingSubjects.length && !allowMissing) return { missingSubjects }
+  const students = rows(`SELECT id, surname, first_name AS firstName, other_names AS otherNames,
+    gender, date_of_birth AS dateOfBirth, admission_number AS admissionNumber, class_name AS className,
+    section, admission_date AS admissionDate, passport_photo AS passportPhoto, status
+    FROM student_records WHERE school_id = ? AND class_name = ? AND section = ? AND status = 'active'
+    ORDER BY surname COLLATE NOCASE, first_name COLLATE NOCASE`,
+  [context.schoolId, context.className, context.section])
+  if (!students.length) return { error: 'There are no active students in this class to compute.' }
+
+  const subjectResults = new Map()
+  const subjectStats = {}
+  for (const subject of context.subjects) {
+    const sheet = rows(`SELECT id, status FROM sms_result_sheets WHERE school_id = ? AND term_id = ?
+      AND class_name = ? AND section = ? AND subject = ?`,
+    [context.schoolId, context.id, context.className, context.section, subject]).at(0)
+    const entries = sheet ? rows(`SELECT student_id AS studentId, component_scores AS componentScores, status
+      FROM sms_result_entries WHERE school_id = ? AND sheet_id = ?`, [context.schoolId, sheet.id]) : []
+    const entryByStudent = new Map(entries.map((entry) => [entry.studentId, entry]))
+    const values = students.map((student) => {
+      const entry = entryByStudent.get(student.id)
+      const status = entry?.status || (sheet?.status === 'submitted' ? 'incomplete' : 'missing')
+      if (status === 'absent' || status === 'exempt') {
+        return { subject, status, total: null, components: [], grade: '', remark: '', position: null }
+      }
+      if (status !== 'scored') return { subject, status, total: null, components: [], grade: '', remark: '', position: null }
+      let scores
+      try { scores = JSON.parse(entry.componentScores || '{}') } catch { scores = {} }
+      const components = settings.scoreComponents.map((component) => ({
+        name: component.name, score: scores[component.name] == null ? null : Number(scores[component.name]),
+        maximum: Number(component.weight)
+      }))
+      const complete = components.every((component) => component.score !== null &&
+        Number.isFinite(component.score) && component.score >= 0 && component.score <= component.maximum)
+      if (!complete) return { subject, status: 'incomplete', total: null, components, grade: '', remark: '', position: null }
+      const total = Math.round(components.reduce((sum, component) => sum + component.score, 0) * 100) / 100
+      return { subject, status: 'scored', total, components, ...smsGradeFor(total, settings.gradeBands), position: null }
+    })
+    const ranked = values.filter((item) => item.total !== null).sort((a, b) => b.total - a.total)
+    let previous = null
+    let position = 0
+    for (let index = 0; index < ranked.length; index += 1) {
+      if (ranked[index].total !== previous) position = index + 1
+      ranked[index].position = position
+      previous = ranked[index].total
+    }
+    const scores = ranked.map((item) => item.total)
+    subjectStats[subject] = {
+      average: scores.length ? Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length * 100) / 100 : null,
+      highest: scores.length ? Math.max(...scores) : null,
+      lowest: scores.length ? Math.min(...scores) : null,
+      studentsScored: scores.length
+    }
+    subjectResults.set(subject, new Map(values.map((item, index) => [students[index].id, item])))
+  }
+
+  const results = students.map((student) => {
+    const subjects = context.subjects.map((subject) => {
+      const result = subjectResults.get(subject).get(student.id)
+      return { ...result, classStats: subjectStats[subject] }
+    })
+    const scored = subjects.filter((item) => item.total !== null)
+    const total = scored.length ? Math.round(scored.reduce((sum, item) => sum + item.total, 0) * 100) / 100 : null
+    const average = scored.length ? Math.round(total / scored.length * 100) / 100 : null
+    const overall = average === null ? { grade: '', remark: '' } : smsGradeFor(average, settings.gradeBands)
+    const previousTerms = rows(`SELECT t.id, t.name, r.total, r.average FROM sms_academic_terms t
+      JOIN sms_computation_runs c ON c.school_id = t.school_id AND c.term_id = t.id
+        AND c.class_name = ? AND c.section = ? AND c.status IN ('computed', 'published')
+      JOIN sms_computed_results r ON r.school_id = c.school_id AND r.computation_id = c.id AND r.student_id = ?
+      WHERE t.school_id = ? AND t.session_id = ? AND t.start_date < ?
+      ORDER BY t.start_date, t.created_at`,
+    [context.className, context.section, student.id, context.schoolId, context.sessionId, context.startDate])
+      .map((item) => ({ termId: item.id, term: item.name, total: item.total, average: item.average }))
+    const priorAverages = previousTerms.flatMap((item) =>
+      item.average !== null && item.average !== undefined && Number.isFinite(Number(item.average))
+        ? [Number(item.average)] : [])
+    const cumulativeAverage = average === null && !priorAverages.length ? null
+      : Math.round([...priorAverages, ...(average === null ? [] : [average])].reduce((sum, item) => sum + item, 0) /
+        (priorAverages.length + (average === null ? 0 : 1)) * 100) / 100
+    return {
+      student, subjects, total, average, classPosition: null, overallGrade: overall.grade,
+      overallRemark: overall.remark, previousTerms, cumulativeAverage
+    }
+  })
+  const rankedStudents = results.filter((item) => item.total !== null).sort((a, b) => b.total - a.total)
+  let priorTotal = null
+  let classPosition = 0
+  rankedStudents.forEach((item, index) => {
+    if (item.total !== priorTotal) classPosition = index + 1
+    item.classPosition = classPosition
+    priorTotal = item.total
+  })
+  return { results, subjectStats, missingSubjects }
+}
+
+function getSmsComputationCards(schoolId, computation) {
+  const term = rows(`SELECT t.name, t.resumption_date AS resumptionDate, s.name AS academicYear
+    FROM sms_academic_terms t JOIN sms_academic_sessions s
+      ON s.id = t.session_id AND s.school_id = t.school_id
+    WHERE t.id = ? AND t.session_id = ? AND t.school_id = ?`,
+  [computation.term_id, computation.session_id, schoolId]).at(0)
+  const profileRow = rows(`SELECT school_name AS schoolName, motto, address, phone, email,
+    principal_name AS principalName, logo, principal_signature AS principalSignature, school_stamp AS schoolStamp
+    FROM sms_school_profiles WHERE school_id = ?`, [schoolId]).at(0)
+  const profile = profileRow || {
+    schoolName: rows('SELECT name AS schoolName FROM schools WHERE id = ?', [schoolId]).at(0)?.schoolName || '',
+    motto: '', address: '', phone: '', email: '', principalName: '', logo: '', principalSignature: '', schoolStamp: ''
+  }
+  const details = new Map(rows(`SELECT student_id AS studentId, teacher_comment AS teacherComment,
+    principal_comment AS principalComment, times_opened AS timesOpened, times_present AS timesPresent,
+    affective_ratings_json AS affectiveRatings, psychomotor_ratings_json AS psychomotorRatings
+    FROM sms_report_details WHERE school_id = ? AND term_id = ?`,
+  [schoolId, computation.term_id]).map((item) => [item.studentId, item]))
+  const results = rows(`SELECT student_id AS studentId, result_json AS resultJson
+    FROM sms_computed_results WHERE school_id = ? AND computation_id = ? ORDER BY student_id`,
+  [schoolId, computation.id])
+  const cards = results.flatMap((row) => {
+    let result
+    try { result = JSON.parse(row.resultJson) } catch { result = null }
+    if (!result?.student) return []
+    const saved = details.get(row.studentId)
+    let affectiveRatings = {}
+    let psychomotorRatings = {}
+    try { affectiveRatings = JSON.parse(saved?.affectiveRatings || '{}') } catch { affectiveRatings = {} }
+    try { psychomotorRatings = JSON.parse(saved?.psychomotorRatings || '{}') } catch { psychomotorRatings = {} }
+    return [{
+      ...result,
+      details: {
+        teacherComment: saved?.teacherComment || '', principalComment: saved?.principalComment || '',
+        timesOpened: Number(saved?.timesOpened || 0), timesPresent: Number(saved?.timesPresent || 0),
+        affectiveRatings, psychomotorRatings
+      },
+      alreadyGenerated: rows(`SELECT id FROM sms_report_card_charges
+        WHERE school_id = ? AND term_id = ? AND student_id = ?`,
+      [schoolId, computation.term_id, row.studentId]).length > 0
+    }]
+  })
+  return {
+    computation: {
+      id: computation.id, status: computation.status, overrideMissing: Number(computation.override_missing) === 1,
+      computedAt: computation.computed_at, publishedAt: computation.published_at || '',
+      unlockedAt: computation.unlocked_at || ''
+    },
+    profile, term: term || { name: '', resumptionDate: '', academicYear: '' }, cards,
+    gradeBands: getSmsSettings(schoolId).gradeBands,
+    reportSettings: getSmsReportSettings(schoolId),
+    billing: { creditBalance: creditBalance(schoolId), priceCreditsPerStudent: getSmsReportSettings(schoolId).priceCreditsPerStudent }
+  }
+}
+
+function getSmsComputationRun(schoolId, sessionId, termId, className, section) {
+  return rows(`SELECT * FROM sms_computation_runs
+    WHERE school_id = ? AND session_id = ? AND term_id = ? AND class_name = ? AND section = ?`,
+  [schoolId, sessionId, termId, className, section]).at(0) || null
+}
+
+function smsReportClassTeacher(schoolId, teacherId, className, section) {
+  return rows(`SELECT id FROM sms_classes WHERE school_id = ? AND class_name = ? AND arm = ? AND class_teacher_id = ?`,
+    [schoolId, className, section === 'General' ? '' : section, teacherId]).length > 0
+}
+
+function canManageSmsReports(request, className, section) {
+  return request.user.role === 'Admin' ||
+    (request.user.role === 'Teacher' && smsReportClassTeacher(request.user.schoolId, request.user.id, className, section))
+}
+
+function isSmsResultScopePublished(scope) {
+  return getSmsComputationRun(scope.schoolId, scope.sessionId, scope.termId, scope.className, scope.section)?.status === 'published'
+}
+
+function appendSmsResultAudit(schoolId, sheetId, studentId, actorId, actorName, action, before, after, createdAt) {
+  db.run(`INSERT INTO sms_result_audit (id, school_id, sheet_id, student_id, actor_id, actor_name, action, before_json, after_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  [crypto.randomUUID(), schoolId, sheetId, studentId || '', actorId || '', actorName, action,
+    before === null ? '' : JSON.stringify(before), after === null ? '' : JSON.stringify(after), createdAt])
+}
+
+function normalizeSmsResultRecords(records, components) {
+  if (!Array.isArray(records) || !records.length || records.length > 2000) return { error: 'Include between 1 and 2,000 student rows.' }
+  const componentNames = new Set(components.map((component) => component.name))
+  const ids = new Set()
+  for (const record of records) {
+    const studentId = String(record?.studentId || '')
+    const status = String(record?.status || '')
+    const scores = record?.scores
+    if (!studentId || ids.has(studentId) || !['scored', 'absent', 'exempt'].includes(status) ||
+        !scores || typeof scores !== 'object' || Array.isArray(scores) ||
+        Object.keys(scores).some((name) => !componentNames.has(name))) {
+      return { error: 'One or more result rows have an invalid student, status, or score component.' }
+    }
+    ids.add(studentId)
+    if (status !== 'scored' && Object.keys(scores).length) return { error: 'Absent and exempt students cannot have component scores.' }
+    for (const component of components) {
+      const score = scores[component.name]
+      if (score !== undefined && score !== null && score !== '' &&
+          (!Number.isFinite(Number(score)) || Number(score) < 0 || Number(score) > component.weight)) {
+        return { error: `${component.name} scores must be between 0 and ${component.weight}.` }
+      }
+    }
+  }
+  return { records: records.map((record) => ({
+    studentId: String(record.studentId),
+    status: String(record.status),
+    scores: Object.fromEntries(Object.entries(record.scores).map(([name, value]) => [name,
+      value === null || value === '' ? null : Number(value)]))
+  })) }
+}
+
+function saveSmsResultRecords(scope, sheet, records, components, actorId, actorName) {
+  if (isSmsResultScopePublished(scope)) return { error: 'These results are published and locked. Ask an administrator to unlock the term results.' }
+  if (sheet.status === 'submitted') return { error: 'These results are submitted and locked. Ask an administrator to unlock them.' }
+  const normalized = normalizeSmsResultRecords(records, components)
+  if (normalized.error) return normalized
+  const activeStudents = new Set(smsClassStudents(scope.schoolId, scope.className, scope.section).map((student) => student.id))
+  if (normalized.records.some((record) => !activeStudents.has(record.studentId))) {
+    return { error: 'One or more students are not active members of this class.' }
+  }
+  const now = new Date().toISOString()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    for (const record of normalized.records) {
+      const existing = rows(`SELECT id, component_scores AS componentScores, status FROM sms_result_entries
+        WHERE school_id = ? AND sheet_id = ? AND student_id = ?`, [scope.schoolId, sheet.id, record.studentId]).at(0)
+      const before = existing ? { scores: JSON.parse(existing.componentScores || '{}'), status: existing.status } : null
+      const after = { scores: record.scores, status: record.status }
+      if (JSON.stringify(before) === JSON.stringify(after)) continue
+      if (existing) {
+        db.run(`UPDATE sms_result_entries SET component_scores = ?, status = ?, updated_by = ?, updated_at = ?
+          WHERE id = ? AND school_id = ?`, [JSON.stringify(record.scores), record.status, actorId, now, existing.id, scope.schoolId])
+      } else {
+        db.run(`INSERT INTO sms_result_entries (id, school_id, sheet_id, student_id, component_scores, status, updated_by, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [crypto.randomUUID(), scope.schoolId, sheet.id, record.studentId, JSON.stringify(record.scores), record.status, actorId, now, now])
+      }
+      appendSmsResultAudit(scope.schoolId, sheet.id, record.studentId, actorId, actorName, 'draft-save', before, after, now)
+    }
+    db.run(`UPDATE sms_result_sheets SET status = 'in_progress', updated_at = ?
+      WHERE id = ? AND school_id = ?`, [now, sheet.id, scope.schoolId])
+    db.run('COMMIT')
+    persist()
+    return { saved: normalized.records.length }
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+}
+
+function getSmsResultInvite(token) {
+  if (!/^[a-f0-9]{64}$/i.test(token)) return null
+  const tokenHash = crypto.createHash('sha256').update(token.toLowerCase()).digest('hex')
+  const invite = rows('SELECT * FROM sms_result_invites WHERE token_hash = ?', [tokenHash]).at(0)
+  if (!invite || invite.revoked_at || invite.expires_at <= new Date().toISOString()) return null
+  return invite
+}
+
+function getSmsResultInvitationLink(request, token) {
+  const host = String(request.get('host') || '')
+  if (!/^[a-z0-9.[\]:-]+(?::\d{1,5})?$/i.test(host)) return `/sms?resultInvite=${token}`
+  const hostname = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase()
+  const loopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
+  if (loopback) {
+    const address = Object.values(os.networkInterfaces()).flat().find((entry) =>
+      entry && !entry.internal && (entry.family === 'IPv4' || entry.family === 4))?.address
+    if (address) return `http://${address}:${PORT}/sms?resultInvite=${token}`
+  }
+  return `${request.protocol}://${host}/sms?resultInvite=${token}`
+}
+
+function validSmsDate(value) {
+  const date = String(value || '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false
+  const parsed = new Date(`${date}T00:00:00.000Z`)
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date
+}
+
+function activeSmsTeacher(schoolId, teacherId) {
+  return !teacherId || rows("SELECT id FROM users WHERE id = ? AND school_id = ? AND role = 'Teacher' AND deleted = 0", [teacherId, schoolId]).length > 0
+}
+
+function hasSmsSessionRecords(schoolId, sessionId, sessionName) {
+  return rows(`SELECT id FROM sms_attendance WHERE school_id = ? AND academic_year = ?
+    UNION ALL SELECT id FROM sms_scores WHERE school_id = ? AND academic_year = ?
+    UNION ALL SELECT id FROM sms_result_sheets WHERE school_id = ? AND session_id = ?
+    UNION ALL SELECT id FROM sms_computation_runs WHERE school_id = ? AND session_id = ?
+    UNION ALL SELECT id FROM sms_computed_results WHERE school_id = ? AND session_id = ?
+    UNION ALL SELECT id FROM sms_report_details WHERE school_id = ? AND session_id = ?
+    UNION ALL SELECT id FROM sms_report_card_charges WHERE school_id = ? AND session_id = ? LIMIT 1`,
+  [schoolId, sessionName, schoolId, sessionName, schoolId, sessionId, schoolId, sessionId,
+    schoolId, sessionId, schoolId, sessionId, schoolId, sessionId]).length > 0
+}
+
+function hasSmsTermRecords(schoolId, termId, sessionName, termName) {
+  return rows(`SELECT id FROM sms_attendance WHERE school_id = ? AND academic_year = ? AND term = ?
+    UNION ALL SELECT id FROM sms_scores WHERE school_id = ? AND academic_year = ? AND term = ?
+    UNION ALL SELECT id FROM sms_result_sheets WHERE school_id = ? AND term_id = ?
+    UNION ALL SELECT id FROM sms_computation_runs WHERE school_id = ? AND term_id = ?
+    UNION ALL SELECT id FROM sms_computed_results WHERE school_id = ? AND term_id = ?
+    UNION ALL SELECT id FROM sms_report_details WHERE school_id = ? AND term_id = ?
+    UNION ALL SELECT id FROM sms_report_card_charges WHERE school_id = ? AND term_id = ? LIMIT 1`,
+  [schoolId, sessionName, termName, schoolId, sessionName, termName, schoolId, termId,
+    schoolId, termId, schoolId, termId, schoolId, termId, schoolId, termId]).length > 0
+}
+
+app.put('/api/sms/profile', authenticate, requireRole('Admin'), (request, response) => {
+  const body = request.body || {}
+  const schoolId = request.user.schoolId
+  const schoolName = String(body.schoolName || '').trim()
+  const motto = String(body.motto || '').trim()
+  const address = String(body.address || '').trim()
+  const phone = String(body.phone || '').trim()
+  const email = String(body.email || '').trim().toLowerCase()
+  const principalName = String(body.principalName || '').trim()
+  const logo = String(body.logo || '')
+  const principalSignature = String(body.principalSignature || '')
+  const schoolStamp = String(body.schoolStamp || '')
+  if (!schoolName || schoolName.length > 200 || !address || address.length > 500 || !phone || phone.length > 40 ||
+      !principalName || principalName.length > 200 || motto.length > 200 || email.length > 254 ||
+      (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    return response.status(400).json({ error: 'Enter a school name, address, phone number, principal name, and a valid email address.' })
+  }
+  const invalidImage = [logo, principalSignature, schoolStamp].some((image) => image && (
+    image.length > 500000 || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(image)
+  ))
+  if (invalidImage) return response.status(400).json({ error: 'Each logo, signature, or stamp must be a JPEG, PNG, or WebP image smaller than 350 KB.' })
+  const now = new Date().toISOString()
+  run(`INSERT INTO sms_school_profiles (school_id, school_name, motto, address, phone, email, principal_name, logo, principal_signature, school_stamp, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(school_id) DO UPDATE SET school_name = excluded.school_name, motto = excluded.motto, address = excluded.address,
+      phone = excluded.phone, email = excluded.email, principal_name = excluded.principal_name, logo = excluded.logo,
+      principal_signature = excluded.principal_signature, school_stamp = excluded.school_stamp, updated_at = excluded.updated_at`,
+  [schoolId, schoolName, motto, address, phone, email, principalName, logo, principalSignature, schoolStamp, now])
+  run('UPDATE schools SET name = ? WHERE id = ?', [schoolName, schoolId])
+  response.json({ saved: true })
+})
+
+app.get('/api/sms/academic-sessions', authenticate, requireRole('Admin'), (request, response) => {
+  const sessions = rows('SELECT id, name, current FROM sms_academic_sessions WHERE school_id = ? ORDER BY name DESC', [request.user.schoolId])
+    .map((session) => ({ ...session, current: Boolean(session.current) }))
+  response.json({ sessions })
+})
+
+app.post('/api/sms/academic-sessions', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const name = String(request.body?.name || '').trim()
+  const makeCurrent = request.body?.current === true
+  if (!/^\d{4}\/\d{4}$/.test(name) || Number(name.slice(5)) !== Number(name.slice(0, 4)) + 1) {
+    return response.status(400).json({ error: 'Enter a valid academic session, for example 2026/2027.' })
+  }
+  if (rows('SELECT id FROM sms_academic_sessions WHERE school_id = ? AND name = ?', [schoolId, name]).length) {
+    return response.status(409).json({ error: 'That academic session already exists.' })
+  }
+  const id = crypto.randomUUID()
+  const now = new Date().toISOString()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    if (makeCurrent) {
+      db.run('UPDATE sms_academic_sessions SET current = 0, updated_at = ? WHERE school_id = ?', [now, schoolId])
+      db.run('UPDATE sms_academic_terms SET current = 0, updated_at = ? WHERE school_id = ?', [now, schoolId])
+    }
+    db.run('INSERT INTO sms_academic_sessions (id, school_id, name, current, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', [id, schoolId, name, makeCurrent ? 1 : 0, now, now])
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  response.status(201).json({ id, name, current: makeCurrent })
+})
+
+app.put('/api/sms/academic-sessions/:id/current', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const session = rows('SELECT id FROM sms_academic_sessions WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
+  if (!session) return response.status(404).json({ error: 'Academic session not found.' })
+  const now = new Date().toISOString()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    const currentTerm = rows('SELECT id FROM sms_academic_terms WHERE school_id = ? AND session_id = ? AND current = 1', [schoolId, session.id]).at(0)
+    const firstTerm = rows('SELECT id FROM sms_academic_terms WHERE school_id = ? AND session_id = ? ORDER BY start_date, name LIMIT 1', [schoolId, session.id]).at(0)
+    db.run('UPDATE sms_academic_sessions SET current = 0, updated_at = ? WHERE school_id = ?', [now, schoolId])
+    db.run('UPDATE sms_academic_sessions SET current = 1, updated_at = ? WHERE id = ? AND school_id = ?', [now, session.id, schoolId])
+    db.run('UPDATE sms_academic_terms SET current = 0, updated_at = ? WHERE school_id = ?', [now, schoolId])
+    if (currentTerm || firstTerm) db.run('UPDATE sms_academic_terms SET current = 1, updated_at = ? WHERE id = ? AND school_id = ?', [now, (currentTerm || firstTerm).id, schoolId])
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  updateCurrentSmsAcademicSettings(schoolId)
+  response.json({ current: session.id })
+})
+
+app.delete('/api/sms/academic-sessions/:id', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const session = rows('SELECT id, name FROM sms_academic_sessions WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
+  if (!session) return response.status(404).json({ error: 'Academic session not found.' })
+  if (hasSmsSessionRecords(schoolId, session.id, session.name)) {
+    return response.status(409).json({ error: 'This session has attendance, scores, computations, or report-card records and cannot be deleted.' })
+  }
+  db.run('BEGIN IMMEDIATE')
+  try {
+    db.run('DELETE FROM sms_academic_terms WHERE school_id = ? AND session_id = ?', [schoolId, session.id])
+    db.run('DELETE FROM sms_academic_sessions WHERE id = ? AND school_id = ?', [session.id, schoolId])
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  updateCurrentSmsAcademicSettings(schoolId)
+  response.sendStatus(204)
+})
+
+app.post('/api/sms/academic-terms', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const body = request.body || {}
+  const sessionId = String(body.sessionId || '')
+  const name = String(body.name || '').trim()
+  const startDate = String(body.startDate || '')
+  const endDate = String(body.endDate || '')
+  const resumptionDate = String(body.resumptionDate || '')
+  const makeCurrent = body.current === true
+  const session = rows('SELECT id FROM sms_academic_sessions WHERE id = ? AND school_id = ?', [sessionId, schoolId]).at(0)
+  if (!session) return response.status(400).json({ error: 'Choose a session that belongs to this school.' })
+  if (!name || name.length > 50 || !validSmsDate(startDate) || !validSmsDate(endDate) ||
+      (resumptionDate && !validSmsDate(resumptionDate)) || endDate < startDate || (resumptionDate && resumptionDate < endDate)) {
+    return response.status(400).json({ error: 'Enter a term name, valid start and end dates, and a resumption date on or after the term end.' })
+  }
+  if (rows('SELECT id FROM sms_academic_terms WHERE school_id = ? AND session_id = ? AND name = ?', [schoolId, sessionId, name]).length) {
+    return response.status(409).json({ error: 'That term already exists in this session.' })
+  }
+  const id = crypto.randomUUID()
+  const now = new Date().toISOString()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    if (makeCurrent) {
+      db.run('UPDATE sms_academic_terms SET current = 0, updated_at = ? WHERE school_id = ?', [now, schoolId])
+      db.run('UPDATE sms_academic_sessions SET current = 0, updated_at = ? WHERE school_id = ?', [now, schoolId])
+      db.run('UPDATE sms_academic_sessions SET current = 1, updated_at = ? WHERE id = ? AND school_id = ?', [now, sessionId, schoolId])
+    }
+    db.run(`INSERT INTO sms_academic_terms (id, school_id, session_id, name, start_date, end_date, resumption_date, current, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, schoolId, sessionId, name, startDate, endDate, resumptionDate, makeCurrent ? 1 : 0, now, now])
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  if (makeCurrent) updateCurrentSmsAcademicSettings(schoolId)
+  response.status(201).json({ id, name, startDate, endDate, resumptionDate, current: makeCurrent })
+})
+
+app.put('/api/sms/academic-terms/:id', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const term = rows(`SELECT t.id, t.name, t.session_id AS sessionId, s.name AS sessionName
+    FROM sms_academic_terms t JOIN sms_academic_sessions s ON s.id = t.session_id AND s.school_id = t.school_id
+    WHERE t.id = ? AND t.school_id = ?`, [request.params.id, schoolId]).at(0)
+  if (!term) return response.status(404).json({ error: 'Academic term not found.' })
+  const name = String(request.body?.name || '').trim()
+  const startDate = String(request.body?.startDate || '')
+  const endDate = String(request.body?.endDate || '')
+  const resumptionDate = String(request.body?.resumptionDate || '')
+  if (!name || name.length > 50 || !validSmsDate(startDate) || !validSmsDate(endDate) ||
+      (resumptionDate && !validSmsDate(resumptionDate)) || endDate < startDate || (resumptionDate && resumptionDate < endDate)) {
+    return response.status(400).json({ error: 'Enter a term name, valid start and end dates, and a resumption date on or after the term end.' })
+  }
+  if (name !== term.name) {
+    if (hasSmsTermRecords(schoolId, term.id, term.sessionName, term.name)) {
+      return response.status(409).json({ error: 'A term with attendance, scores, computations, or report-card records cannot be renamed.' })
+    }
+  }
+  if (rows('SELECT id FROM sms_academic_terms WHERE school_id = ? AND session_id = ? AND name = ? AND id != ?', [schoolId, term.sessionId, name, term.id]).length) {
+    return response.status(409).json({ error: 'That term already exists in this session.' })
+  }
+  run(`UPDATE sms_academic_terms SET name = ?, start_date = ?, end_date = ?, resumption_date = ?, updated_at = ?
+    WHERE id = ? AND school_id = ?`, [name, startDate, endDate, resumptionDate, new Date().toISOString(), term.id, schoolId])
+  updateCurrentSmsAcademicSettings(schoolId)
+  response.json({ saved: true })
+})
+
+app.put('/api/sms/academic-terms/:id/current', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const term = rows('SELECT id, session_id AS sessionId FROM sms_academic_terms WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
+  if (!term) return response.status(404).json({ error: 'Academic term not found.' })
+  const now = new Date().toISOString()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    db.run('UPDATE sms_academic_terms SET current = 0, updated_at = ? WHERE school_id = ?', [now, schoolId])
+    db.run('UPDATE sms_academic_terms SET current = 1, updated_at = ? WHERE id = ? AND school_id = ?', [now, term.id, schoolId])
+    db.run('UPDATE sms_academic_sessions SET current = 0, updated_at = ? WHERE school_id = ?', [now, schoolId])
+    db.run('UPDATE sms_academic_sessions SET current = 1, updated_at = ? WHERE id = ? AND school_id = ?', [now, term.sessionId, schoolId])
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  updateCurrentSmsAcademicSettings(schoolId)
+  response.json({ current: term.id })
+})
+
+app.delete('/api/sms/academic-terms/:id', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const term = rows(`SELECT t.id, t.name, s.name AS sessionName FROM sms_academic_terms t
+    JOIN sms_academic_sessions s ON s.id = t.session_id AND s.school_id = t.school_id
+    WHERE t.id = ? AND t.school_id = ?`, [request.params.id, schoolId]).at(0)
+  if (!term) return response.status(404).json({ error: 'Academic term not found.' })
+  if (hasSmsTermRecords(schoolId, term.id, term.sessionName, term.name)) {
+    return response.status(409).json({ error: 'This term has attendance, scores, computations, or report-card records and cannot be deleted.' })
+  }
+  run('DELETE FROM sms_academic_terms WHERE id = ? AND school_id = ?', [term.id, schoolId])
+  updateCurrentSmsAcademicSettings(schoolId)
+  response.sendStatus(204)
+})
+
+app.get('/api/sms/setup', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const profile = rows(`SELECT school_id AS schoolId, school_name AS schoolName, motto, address, phone, email,
+    principal_name AS principalName, logo, principal_signature AS principalSignature, school_stamp AS schoolStamp
+    FROM sms_school_profiles WHERE school_id = ?`, [schoolId])[0] || {
+    schoolId, schoolName: rows('SELECT name FROM schools WHERE id = ?', [schoolId]).at(0)?.name || '',
+    motto: '', address: '', phone: '', email: '', principalName: '', logo: '', principalSignature: '', schoolStamp: ''
+  }
+  const sessions = rows('SELECT id, name, current FROM sms_academic_sessions WHERE school_id = ? ORDER BY name DESC', [schoolId]).map((session) => ({
+    ...session,
+    current: Boolean(session.current),
+    terms: rows(`SELECT id, name, start_date AS startDate, end_date AS endDate, resumption_date AS resumptionDate, current
+      FROM sms_academic_terms WHERE school_id = ? AND session_id = ? ORDER BY start_date, name`, [schoolId, session.id]).map((term) => ({ ...term, current: Boolean(term.current) }))
+  }))
+  const classes = rows(`SELECT c.id, c.class_name AS className, c.arm, c.class_teacher_id AS classTeacherId,
+    u.name AS classTeacherName, c.updated_at AS updatedAt,
+    (SELECT COUNT(*) FROM student_records s WHERE s.school_id = c.school_id AND s.class_name = c.class_name
+      AND s.section = CASE WHEN c.arm = '' THEN 'General' ELSE c.arm END AND s.status = 'active') AS studentCount
+    FROM sms_classes c LEFT JOIN users u ON u.id = c.class_teacher_id AND u.school_id = c.school_id
+    WHERE c.school_id = ? ORDER BY c.class_name, c.arm`, [schoolId])
+  const subjects = rows('SELECT id, name, compulsory, updated_at AS updatedAt FROM sms_subjects WHERE school_id = ? ORDER BY name COLLATE NOCASE', [schoolId])
+  const classSubjects = rows(`SELECT id, class_name AS className, section, subject, updated_at AS updatedAt
+    FROM sms_class_subjects WHERE school_id = ? ORDER BY class_name, section, subject`, [schoolId])
+  const assignments = rows(`SELECT a.id, a.teacher_id AS teacherId, u.name AS teacherName, a.class_name AS className,
+    a.section, a.subject, a.active, a.updated_at AS updatedAt
+    FROM sms_teacher_assignments a JOIN users u ON u.id = a.teacher_id AND u.school_id = a.school_id
+    WHERE a.school_id = ? AND a.active = 1 ORDER BY a.class_name, a.section, a.subject`, [schoolId])
+  const teachers = rows("SELECT id, name FROM users WHERE school_id = ? AND role = 'Teacher' AND deleted = 0 ORDER BY name COLLATE NOCASE", [schoolId])
+  const students = rows(`SELECT id, surname, first_name AS firstName, other_names AS otherNames, admission_number AS admissionNumber,
+    class_name AS className, section, status FROM student_records WHERE school_id = ? ORDER BY surname COLLATE NOCASE, first_name COLLATE NOCASE`, [schoolId])
+  const settings = getSmsSettings(schoolId)
+  const currentSession = sessions.find((session) => session.current)
+  const currentTerm = currentSession?.terms.find((term) => term.current)
+  const configured = Boolean(getSetting(schoolId, 'sms_config_updated_at'))
+  const checklist = [
+    { key: 'profile', label: 'Complete school profile', done: Boolean(profile.schoolName && profile.address && profile.phone && profile.principalName) },
+    { key: 'academic', label: 'Create a current session and term', done: Boolean(currentSession && currentTerm) },
+    { key: 'classes', label: 'Create classes and assign class teachers', done: classes.length > 0 && classes.every((item) => item.classTeacherId) },
+    { key: 'subjects', label: 'Create subjects and assign them to classes', done: subjects.length > 0 && classSubjects.length > 0 },
+    { key: 'teachers', label: 'Assign teachers to class subjects', done: assignments.length > 0 },
+    { key: 'grading', label: 'Review score components and grading scale', done: configured }
+  ]
+  response.json({ profile, sessions, classes, subjects, classSubjects, assignments, teachers, students, settings, checklist })
+})
 app.get('/api/sms/settings', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
   const schoolId = request.user.schoolId
   const assignments = rows(`SELECT a.id, a.teacher_id AS teacherId, u.name AS teacherName, a.class_name AS className, a.section, a.subject, a.active
@@ -1058,30 +1879,51 @@ app.get('/api/sms/settings', authenticate, requireRole('Admin', 'Teacher'), (req
   response.json({ settings: getSmsSettings(schoolId), assignments, teachers })
 })
 
+app.get('/api/sms/result-entry-options', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const sessions = rows('SELECT id, name, current FROM sms_academic_sessions WHERE school_id = ? ORDER BY name DESC', [schoolId])
+    .map((session) => ({
+      ...session,
+      current: Boolean(session.current),
+      terms: rows(`SELECT id, name, current FROM sms_academic_terms
+        WHERE school_id = ? AND session_id = ? ORDER BY start_date, name`, [schoolId, session.id])
+        .map((term) => ({ ...term, current: Boolean(term.current) }))
+    }))
+  const assignments = rows(`SELECT a.teacher_id AS teacherId, u.name AS teacherName, a.class_name AS className,
+    a.section, a.subject FROM sms_teacher_assignments a JOIN users u ON u.id = a.teacher_id AND u.school_id = a.school_id
+    WHERE a.school_id = ? AND a.active = 1 AND (? = 'Admin' OR a.teacher_id = ?)
+    ORDER BY a.class_name, a.section, a.subject`, [schoolId, request.user.role, request.user.id])
+  const classSubjects = request.user.role === 'Admin'
+    ? rows(`SELECT class_name AS className, section, subject FROM sms_class_subjects
+      WHERE school_id = ? ORDER BY class_name, section, subject`, [schoolId])
+    : assignments.map(({ className, section, subject }) => ({ className, section, subject }))
+  const teachers = request.user.role === 'Admin'
+    ? rows("SELECT id, name FROM users WHERE school_id = ? AND role = 'Teacher' AND deleted = 0 ORDER BY name COLLATE NOCASE", [schoolId])
+    : []
+  response.json({ sessions, classSubjects, assignments, teachers, components: getSmsSettings(schoolId).scoreComponents })
+})
+
 app.put('/api/sms/settings', authenticate, requireRole('Admin'), (request, response) => {
   const body = request.body || {}
-  const academicYear = String(body.academicYear || '').trim()
-  const terms = Array.isArray(body.terms) ? [...new Set(body.terms.map((term) => String(term).trim()).filter(Boolean))].slice(0, 6) : []
-  const currentTerm = String(body.currentTerm || '').trim()
-  const caWeight = Number(body.caWeight)
-  const examWeight = Number(body.examWeight)
-  const gradeBands = Array.isArray(body.gradeBands) ? body.gradeBands.map((band) => ({
-    grade: String(band.grade || '').trim().slice(0, 10),
-    minimum: Number(band.minimum),
-    remark: String(band.remark || '').trim().slice(0, 100)
-  })).sort((left, right) => right.minimum - left.minimum) : []
+  const existing = getSmsSettings(request.user.schoolId)
+  const academicYear = String(body.academicYear ?? existing.academicYear).trim()
+  const terms = Array.isArray(body.terms) ? [...new Set(body.terms.map((term) => String(term).trim()).filter(Boolean))].slice(0, 6) : existing.terms
+  const currentTerm = String(body.currentTerm ?? existing.currentTerm).trim()
+  const scoreComponents = Array.isArray(body.scoreComponents)
+    ? normalizeSmsScoreComponents(body.scoreComponents)
+    : normalizeSmsScoreComponents([
+      { name: 'Continuous assessment', kind: 'continuous', weight: Number(body.caWeight ?? existing.caWeight) },
+      { name: 'Exam', kind: 'exam', weight: Number(body.examWeight ?? existing.examWeight) }
+    ])
+  const gradeBands = Array.isArray(body.gradeBands) ? normalizeSmsGradeBands(body.gradeBands) : existing.gradeBands
   if (!academicYear || academicYear.length > 30 || terms.length < 1 || !terms.includes(currentTerm)) {
     return response.status(400).json({ error: 'Enter an academic year, at least one term, and choose the current term.' })
   }
-  if (!Number.isFinite(caWeight) || !Number.isFinite(examWeight) || caWeight < 0 || examWeight < 0 || Math.abs(caWeight + examWeight - 100) > 0.001) {
-    return response.status(400).json({ error: 'Continuous assessment and exam weights must add up to 100%.' })
-  }
-  if (!gradeBands.length || gradeBands.some((band) => !band.grade || !Number.isFinite(band.minimum) || band.minimum < 0 || band.minimum > 100) ||
-      new Set(gradeBands.map((band) => band.minimum)).size !== gradeBands.length ||
-      gradeBands[gradeBands.length - 1].minimum !== 0 || new Set(gradeBands.map((band) => band.grade.toLowerCase())).size !== gradeBands.length) {
-    return response.status(400).json({ error: 'Grade bands need unique grade names and thresholds from 0 to 100, including a 0 threshold.' })
-  }
-  const settings = { academicYear, terms, currentTerm, caWeight, examWeight, gradeBands }
+  if (!scoreComponents) return response.status(400).json({ error: 'Score components must have unique names and weights that total 100, including at least one exam component.' })
+  if (!gradeBands) return response.status(400).json({ error: 'Grade bands must cover scores 0–100 without gaps or overlaps, and grade names must be unique.' })
+  const caWeight = scoreComponents.filter((item) => item.kind === 'continuous').reduce((sum, item) => sum + item.weight, 0)
+  const examWeight = scoreComponents.filter((item) => item.kind === 'exam').reduce((sum, item) => sum + item.weight, 0)
+  const settings = { ...existing, academicYear, terms, currentTerm, scoreComponents, caWeight, examWeight, gradeBands }
   putSetting(request.user.schoolId, 'sms_config', JSON.stringify(settings))
   putSetting(request.user.schoolId, 'sms_config_updated_at', new Date().toISOString())
   response.json({ settings })
@@ -1090,9 +1932,85 @@ app.put('/api/sms/settings', authenticate, requireRole('Admin'), (request, respo
 app.get('/api/sms/classes', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
   const schoolId = request.user.schoolId
   const classes = request.user.role === 'Admin'
-    ? rows(`SELECT DISTINCT class_name AS className, section FROM student_records WHERE school_id = ? AND status = 'active' ORDER BY class_name, section`, [schoolId])
+    ? rows(`SELECT class_name AS className, CASE WHEN arm = '' THEN 'General' ELSE arm END AS section
+        FROM sms_classes WHERE school_id = ?
+      UNION SELECT class_name AS className, section FROM student_records WHERE school_id = ? AND status = 'active'
+      ORDER BY className, section`, [schoolId, schoolId])
     : rows(`SELECT DISTINCT class_name AS className, section FROM sms_teacher_assignments WHERE school_id = ? AND teacher_id = ? AND active = 1 ORDER BY class_name, section`, [schoolId, request.user.id])
   response.json({ classes })
+})
+
+app.post('/api/sms/classes', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const className = String(request.body?.className || '').trim()
+  const arm = String(request.body?.arm || '').trim()
+  const classTeacherId = String(request.body?.classTeacherId || '')
+  if (!className || className.length > 80 || arm.length > 50 || !classTeacherId || !activeSmsTeacher(schoolId, classTeacherId)) {
+    return response.status(400).json({ error: 'Enter a class name, an optional arm, and choose an active class teacher.' })
+  }
+  if (rows('SELECT id FROM sms_classes WHERE school_id = ? AND lower(class_name) = lower(?) AND lower(arm) = lower(?)', [schoolId, className, arm]).length) {
+    return response.status(409).json({ error: 'That class and arm already exist.' })
+  }
+  const id = crypto.randomUUID()
+  const now = new Date().toISOString()
+  run('INSERT INTO sms_classes (id, school_id, class_name, arm, class_teacher_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [id, schoolId, className, arm, classTeacherId, now, now])
+  response.status(201).json({ id })
+})
+
+app.put('/api/sms/classes/:id', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const classRow = rows('SELECT id FROM sms_classes WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
+  if (!classRow) return response.status(404).json({ error: 'Class not found.' })
+  const classTeacherId = String(request.body?.classTeacherId || '')
+  if (!activeSmsTeacher(schoolId, classTeacherId)) return response.status(400).json({ error: 'Choose an active teacher for this class.' })
+  run('UPDATE sms_classes SET class_teacher_id = ?, updated_at = ? WHERE id = ? AND school_id = ?',
+    [classTeacherId, new Date().toISOString(), classRow.id, schoolId])
+  response.json({ saved: true })
+})
+
+app.post('/api/sms/classes/:id/students', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const classRow = rows('SELECT class_name AS className, arm FROM sms_classes WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
+  if (!classRow) return response.status(404).json({ error: 'Class not found.' })
+  const studentId = String(request.body?.studentId || '')
+  const student = rows("SELECT id FROM student_records WHERE id = ? AND school_id = ? AND status = 'active'", [studentId, schoolId]).at(0)
+  if (!student) return response.status(400).json({ error: 'Choose an active student from this school.' })
+  const section = classRow.arm || 'General'
+  run('UPDATE student_records SET class_name = ?, section = ?, updated_at = ? WHERE id = ? AND school_id = ?',
+    [classRow.className, section, new Date().toISOString(), student.id, schoolId])
+  response.json({ saved: true })
+})
+
+app.post('/api/sms/subjects', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const name = String(request.body?.name || '').trim()
+  const compulsory = request.body?.compulsory === false ? 0 : 1
+  if (!name || name.length > 100) return response.status(400).json({ error: 'Enter a subject name of up to 100 characters.' })
+  if (rows('SELECT id FROM sms_subjects WHERE school_id = ? AND lower(name) = lower(?)', [schoolId, name]).length) {
+    return response.status(409).json({ error: 'That subject already exists.' })
+  }
+  const id = crypto.randomUUID()
+  const now = new Date().toISOString()
+  run('INSERT INTO sms_subjects (id, school_id, name, compulsory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [id, schoolId, name, compulsory, now, now])
+  response.status(201).json({ id })
+})
+
+app.post('/api/sms/classes/:id/subjects', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const classRow = rows('SELECT class_name AS className, arm FROM sms_classes WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
+  const subjectId = String(request.body?.subjectId || '')
+  const subject = rows('SELECT name FROM sms_subjects WHERE id = ? AND school_id = ?', [subjectId, schoolId]).at(0)
+  if (!classRow || !subject) return response.status(400).json({ error: 'Choose a class and subject that belong to this school.' })
+  const section = classRow.arm || 'General'
+  if (rows('SELECT id FROM sms_class_subjects WHERE school_id = ? AND class_name = ? AND section = ? AND subject = ?',
+    [schoolId, classRow.className, section, subject.name]).length) return response.status(409).json({ error: 'That subject is already assigned to this class and arm.' })
+  const id = crypto.randomUUID()
+  const now = new Date().toISOString()
+  run('INSERT INTO sms_class_subjects (id, school_id, class_name, section, subject, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [id, schoolId, classRow.className, section, subject.name, now, now])
+  response.status(201).json({ id })
 })
 
 app.post('/api/sms/assignments', authenticate, requireRole('Admin'), (request, response) => {
@@ -1102,7 +2020,13 @@ app.post('/api/sms/assignments', authenticate, requireRole('Admin'), (request, r
   const subject = String(request.body?.subject || '').trim()
   const schoolId = request.user.schoolId
   const teacher = rows("SELECT id FROM users WHERE id = ? AND school_id = ? AND role = 'Teacher' AND deleted = 0", [teacherId, schoolId]).at(0)
-  if (!teacher || !className || !section || !subject) return response.status(400).json({ error: 'Choose an active teacher and enter a class, section, and subject.' })
+  const classExists = rows(`SELECT id FROM sms_classes WHERE school_id = ? AND class_name = ? AND CASE WHEN arm = '' THEN 'General' ELSE arm END = ?`,
+    [schoolId, className, section]).length
+  const subjectExists = rows('SELECT id FROM sms_class_subjects WHERE school_id = ? AND class_name = ? AND section = ? AND subject = ?',
+    [schoolId, className, section, subject]).length
+  if (!teacher || !className || !section || !subject || !classExists || !subjectExists) {
+    return response.status(400).json({ error: 'Choose an active teacher and a subject already assigned to a class and arm.' })
+  }
   const existing = rows(`SELECT id FROM sms_teacher_assignments WHERE school_id = ? AND teacher_id = ? AND class_name = ? AND section = ? AND subject = ?`,
     [schoolId, teacherId, className, section, subject]).at(0)
   if (existing) {
@@ -1160,6 +2084,287 @@ app.put('/api/sms/attendance', authenticate, requireRole('Admin', 'Teacher'), (r
   response.json({ saved: records.length })
 })
 
+app.get('/api/sms/result-entry', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
+  const { sessionId, termId } = request.query
+  const className = String(request.query.className || '').trim()
+  const section = String(request.query.section || '').trim()
+  const subject = String(request.query.subject || '').trim()
+  const scope = getSmsResultScope(request.user.schoolId, String(sessionId || ''), String(termId || ''), className, section, subject)
+  if (!scope) return response.status(400).json({ error: 'Choose a session, term, and subject assigned to this class.' })
+  if (!canUseSmsClass(request, className, section, subject)) return response.status(403).json({ error: 'You are not assigned to this class and subject.' })
+  response.json(getSmsResultPayload(scope, getSmsResultSheet(scope)))
+})
+
+app.put('/api/sms/result-entry/draft', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
+  const body = request.body || {}
+  const className = String(body.className || '').trim()
+  const section = String(body.section || '').trim()
+  const subject = String(body.subject || '').trim()
+  const scope = getSmsResultScope(request.user.schoolId, String(body.sessionId || ''), String(body.termId || ''), className, section, subject)
+  if (!scope) return response.status(400).json({ error: 'Choose a valid session, term, class, section, and subject.' })
+  if (!canUseSmsClass(request, className, section, subject)) return response.status(403).json({ error: 'You are not assigned to this class and subject.' })
+  const settings = getSmsSettings(request.user.schoolId)
+  const sheet = getSmsResultSheet(scope, true)
+  const result = saveSmsResultRecords(scope, sheet, body.records, settings.scoreComponents,
+    request.user.id, request.user.name || 'School staff')
+  if (result.error) return response.status(sheet.status === 'submitted' || isSmsResultScopePublished(scope) ? 423 : 400).json({ error: result.error })
+  response.json({ ...result, sheetId: sheet.id })
+})
+
+app.post('/api/sms/result-entry/:sheetId/submit', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const sheet = rows('SELECT * FROM sms_result_sheets WHERE id = ? AND school_id = ?', [request.params.sheetId, schoolId]).at(0)
+  if (!sheet) return response.status(404).json({ error: 'Result sheet not found.' })
+  if (!canUseSmsClass(request, sheet.class_name, sheet.section, sheet.subject)) return response.status(403).json({ error: 'You are not assigned to this class and subject.' })
+  if (getSmsComputationRun(schoolId, sheet.session_id, sheet.term_id, sheet.class_name, sheet.section)?.status === 'published') {
+    return response.status(423).json({ error: 'These term results are published and locked. Ask an administrator to unlock them first.' })
+  }
+  if (sheet.status === 'submitted') return response.status(409).json({ error: 'These results have already been submitted.' })
+  const settings = getSmsSettings(schoolId)
+  const students = smsClassStudents(schoolId, sheet.class_name, sheet.section)
+  const entries = rows(`SELECT student_id AS studentId, component_scores AS componentScores, status
+    FROM sms_result_entries WHERE school_id = ? AND sheet_id = ?`, [schoolId, sheet.id])
+  const byStudent = new Map(entries.map((entry) => [entry.studentId, entry]))
+  const incomplete = students.find((student) => {
+    const entry = byStudent.get(student.id)
+    if (!entry || !['scored', 'absent', 'exempt'].includes(entry.status)) return true
+    if (entry.status !== 'scored') return false
+    let scores
+    try { scores = JSON.parse(entry.componentScores) } catch { return true }
+    return settings.scoreComponents.some((component) => scores[component.name] == null ||
+      !Number.isFinite(Number(scores[component.name])) || Number(scores[component.name]) < 0 ||
+      Number(scores[component.name]) > component.weight)
+  })
+  if (incomplete) return response.status(400).json({ error: `Complete all component scores or mark ${incomplete.surname}, ${incomplete.first_name} absent or exempt before submitting.` })
+  const now = new Date().toISOString()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    db.run(`UPDATE sms_result_sheets SET status = 'submitted', submitted_by = ?, submitted_at = ?,
+      updated_at = ? WHERE id = ? AND school_id = ?`,
+    [request.user.id, now, now, sheet.id, schoolId])
+    appendSmsResultAudit(schoolId, sheet.id, '', request.user.id, request.user.name || 'School staff', 'submitted',
+      { status: sheet.status }, { status: 'submitted' }, now)
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  response.json({ submitted: true })
+})
+
+app.post('/api/sms/result-entry/:sheetId/unlock', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const sheet = rows('SELECT id, status, session_id, term_id, class_name, section FROM sms_result_sheets WHERE id = ? AND school_id = ?', [request.params.sheetId, schoolId]).at(0)
+  if (!sheet) return response.status(404).json({ error: 'Result sheet not found.' })
+  if (getSmsComputationRun(schoolId, sheet.session_id, sheet.term_id, sheet.class_name, sheet.section)?.status === 'published') {
+    return response.status(423).json({ error: 'Unlock the published term results from Report Cards before unlocking this subject sheet.' })
+  }
+  if (sheet.status !== 'submitted') return response.status(409).json({ error: 'Only submitted result sheets can be unlocked.' })
+  const now = new Date().toISOString()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    db.run(`UPDATE sms_result_sheets SET status = 'in_progress', unlocked_by = ?, unlocked_at = ?, updated_at = ?
+      WHERE id = ? AND school_id = ?`, [request.user.id, now, now, sheet.id, schoolId])
+    appendSmsResultAudit(schoolId, sheet.id, '', request.user.id, request.user.name || 'Administrator', 'unlocked',
+      { status: 'submitted' }, { status: 'in_progress' }, now)
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  response.json({ unlocked: true })
+})
+
+app.get('/api/sms/result-entry/:sheetId/audit', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  if (!rows('SELECT id FROM sms_result_sheets WHERE id = ? AND school_id = ?', [request.params.sheetId, schoolId]).length) {
+    return response.status(404).json({ error: 'Result sheet not found.' })
+  }
+  const audit = rows(`SELECT student_id AS studentId, actor_name AS actorName, action, before_json AS beforeJson,
+    after_json AS afterJson, created_at AS createdAt FROM sms_result_audit
+    WHERE school_id = ? AND sheet_id = ? ORDER BY created_at DESC LIMIT 500`, [schoolId, request.params.sheetId])
+  response.json({ audit })
+})
+
+app.get('/api/sms/result-progress', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const sessionId = String(request.query.sessionId || '')
+  const termId = String(request.query.termId || '')
+  const term = rows(`SELECT t.id, t.session_id AS sessionId FROM sms_academic_terms t
+    WHERE t.id = ? AND t.session_id = ? AND t.school_id = ?`, [termId, sessionId, schoolId]).at(0)
+  if (!term) return response.status(400).json({ error: 'Choose a valid session and term.' })
+  const mappings = rows(`SELECT class_name AS className, section, subject FROM sms_class_subjects
+    WHERE school_id = ? ORDER BY class_name, section, subject`, [schoolId])
+  const progress = mappings.map((mapping) => {
+    const sheet = rows(`SELECT id, status, submitted_at AS submittedAt FROM sms_result_sheets
+      WHERE school_id = ? AND term_id = ? AND class_name = ? AND section = ? AND subject = ?`,
+    [schoolId, termId, mapping.className, mapping.section, mapping.subject]).at(0)
+    const teachers = rows(`SELECT u.id, u.name FROM sms_teacher_assignments a
+      JOIN users u ON u.id = a.teacher_id AND u.school_id = a.school_id
+      WHERE a.school_id = ? AND a.class_name = ? AND a.section = ? AND a.subject = ? AND a.active = 1
+      ORDER BY u.name COLLATE NOCASE`, [schoolId, mapping.className, mapping.section, mapping.subject])
+    return { ...mapping, sheetId: sheet?.id || '', status: sheet?.status || 'not_started',
+      submittedAt: sheet?.submittedAt || '', teachers }
+  })
+  response.json({ progress })
+})
+
+app.post('/api/sms/result-invitations', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const body = request.body || {}
+  const className = String(body.className || '').trim()
+  const section = String(body.section || '').trim()
+  const subject = String(body.subject || '').trim()
+  const teacherId = String(body.teacherId || '')
+  const teacherName = String(body.teacherName || '').trim().slice(0, 200)
+  const expiresInHours = Number(body.expiresInHours || 168)
+  const scope = getSmsResultScope(schoolId, String(body.sessionId || ''), String(body.termId || ''), className, section, subject)
+  if (!scope || !teacherName || !Number.isInteger(expiresInHours) || expiresInHours < 1 || expiresInHours > 720) {
+    return response.status(400).json({ error: 'Choose a valid class, subject, term, teacher, and expiry (1–720 hours).' })
+  }
+  if (teacherId && !rows(`SELECT id FROM sms_teacher_assignments WHERE school_id = ? AND teacher_id = ? AND class_name = ?
+    AND section = ? AND subject = ? AND active = 1`, [schoolId, teacherId, className, section, subject]).length) {
+    return response.status(400).json({ error: 'That teacher is not assigned to this subject and class.' })
+  }
+  const sheet = getSmsResultSheet(scope, true)
+  if (isSmsResultScopePublished(scope)) return response.status(423).json({ error: 'Published term results are locked. Unlock them before creating an entry link.' })
+  if (sheet.status === 'submitted') return response.status(409).json({ error: 'Unlock the submitted result sheet before creating an entry link.' })
+  const now = new Date()
+  const createdAt = now.toISOString()
+  const expiresAt = new Date(now.getTime() + expiresInHours * 60 * 60 * 1000).toISOString()
+  const tokenValue = crypto.randomBytes(32).toString('hex')
+  const tokenHash = crypto.createHash('sha256').update(tokenValue).digest('hex')
+  const id = crypto.randomUUID()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    if (teacherId) {
+      db.run(`UPDATE sms_result_invites SET revoked_at = ?, updated_at = ?
+        WHERE school_id = ? AND sheet_id = ? AND teacher_id = ? AND revoked_at = ''`,
+      [createdAt, createdAt, schoolId, sheet.id, teacherId])
+    } else {
+      db.run(`UPDATE sms_result_invites SET revoked_at = ?, updated_at = ?
+        WHERE school_id = ? AND sheet_id = ? AND teacher_id = '' AND lower(teacher_name) = lower(?) AND revoked_at = ''`,
+      [createdAt, createdAt, schoolId, sheet.id, teacherName])
+    }
+    db.run(`INSERT INTO sms_result_invites (id, school_id, sheet_id, token_hash, teacher_id, teacher_name, expires_at, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, schoolId, sheet.id, tokenHash, teacherId, teacherName, expiresAt, request.user.id, createdAt, createdAt])
+    appendSmsResultAudit(schoolId, sheet.id, '', request.user.id, request.user.name || 'Administrator', 'invitation-created',
+      null, { teacherName, expiresAt }, createdAt)
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  response.status(201).json({ id, sheetId: sheet.id, teacherName, expiresAt, link: getSmsResultInvitationLink(request, tokenValue) })
+})
+
+app.get('/api/sms/result-invitations', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const sheetId = String(request.query.sheetId || '')
+  if (!rows('SELECT id FROM sms_result_sheets WHERE id = ? AND school_id = ?', [sheetId, schoolId]).length) {
+    return response.status(404).json({ error: 'Result sheet not found.' })
+  }
+  const invites = rows(`SELECT id, teacher_name AS teacherName, expires_at AS expiresAt, revoked_at AS revokedAt,
+    created_at AS createdAt FROM sms_result_invites WHERE school_id = ? AND sheet_id = ? ORDER BY created_at DESC`,
+  [schoolId, sheetId]).map((invite) => ({ ...invite, expired: invite.expiresAt <= new Date().toISOString() }))
+  response.json({ invites })
+})
+
+app.delete('/api/sms/result-invitations/:id', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const invite = rows('SELECT id, sheet_id AS sheetId, teacher_name AS teacherName, revoked_at AS revokedAt FROM sms_result_invites WHERE id = ? AND school_id = ?',
+    [request.params.id, schoolId]).at(0)
+  if (!invite) return response.status(404).json({ error: 'Invitation not found.' })
+  if (invite.revokedAt) return response.status(409).json({ error: 'This invitation has already been revoked.' })
+  const now = new Date().toISOString()
+  run('UPDATE sms_result_invites SET revoked_at = ?, updated_at = ? WHERE id = ? AND school_id = ?', [now, now, invite.id, schoolId])
+  appendSmsResultAudit(schoolId, invite.sheetId, '', request.user.id, request.user.name || 'Administrator', 'invitation-revoked',
+    { teacherName: invite.teacherName }, null, now)
+  persist()
+  response.sendStatus(204)
+})
+
+app.get('/api/sms/result-invitations/:token', (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  const invite = getSmsResultInvite(String(request.params.token || ''))
+  if (!invite) return response.status(410).json({ error: 'This result-entry link has expired or been revoked.' })
+  if (!smsEnabled(invite.school_id)) return response.status(403).json({ error: 'School Management is disabled for this school by the platform owner.' })
+  const sheet = rows(`SELECT id, session_id AS sessionId, term_id AS termId, class_name AS className, section, subject
+    FROM sms_result_sheets WHERE id = ? AND school_id = ?`, [invite.sheet_id, invite.school_id]).at(0)
+  if (!sheet) return response.status(410).json({ error: 'This result-entry link is no longer available.' })
+  const scope = getSmsResultScope(invite.school_id, sheet.sessionId, sheet.termId, sheet.className, sheet.section, sheet.subject)
+  if (!scope) return response.status(410).json({ error: 'This result-entry link is no longer available.' })
+  if (isSmsResultScopePublished(scope)) return response.status(423).json({ error: 'These term results are published and locked.' })
+  response.json({ ...getSmsResultPayload(scope, getSmsResultSheet(scope)), teacherName: invite.teacher_name, expiresAt: invite.expires_at })
+})
+
+app.put('/api/sms/result-invitations/:token', (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  const invite = getSmsResultInvite(String(request.params.token || ''))
+  if (!invite) return response.status(410).json({ error: 'This result-entry link has expired or been revoked.' })
+  if (!smsEnabled(invite.school_id)) return response.status(403).json({ error: 'School Management is disabled for this school by the platform owner.' })
+  const sheet = rows(`SELECT id, session_id AS sessionId, term_id AS termId, class_name AS className, section, subject
+    FROM sms_result_sheets WHERE id = ? AND school_id = ?`, [invite.sheet_id, invite.school_id]).at(0)
+  if (!sheet) return response.status(410).json({ error: 'This result-entry link is no longer available.' })
+  const scope = getSmsResultScope(invite.school_id, sheet.sessionId, sheet.termId, sheet.className, sheet.section, sheet.subject)
+  if (!scope) return response.status(410).json({ error: 'This result-entry link is no longer available.' })
+  const resultSheet = getSmsResultSheet(scope)
+  if (!resultSheet) return response.status(410).json({ error: 'This result-entry sheet is no longer available.' })
+  if (isSmsResultScopePublished(scope)) return response.status(423).json({ error: 'These term results are published and locked.' })
+  const result = saveSmsResultRecords(scope, resultSheet, request.body?.records,
+    getSmsSettings(invite.school_id).scoreComponents, invite.teacher_id || `invite:${invite.id}`, invite.teacher_name)
+  if (result.error) return response.status(resultSheet.status === 'submitted' || isSmsResultScopePublished(scope) ? 423 : 400).json({ error: result.error })
+  response.json(result)
+})
+
+app.post('/api/sms/result-invitations/:token/submit', (request, response) => {
+  response.set('Cache-Control', 'no-store')
+  const invite = getSmsResultInvite(String(request.params.token || ''))
+  if (!invite) return response.status(410).json({ error: 'This result-entry link has expired or been revoked.' })
+  if (!smsEnabled(invite.school_id)) return response.status(403).json({ error: 'School Management is disabled for this school by the platform owner.' })
+  const sheet = rows('SELECT * FROM sms_result_sheets WHERE id = ? AND school_id = ?', [invite.sheet_id, invite.school_id]).at(0)
+  if (!sheet) return response.status(410).json({ error: 'This result-entry sheet is no longer available.' })
+  if (getSmsComputationRun(invite.school_id, sheet.session_id, sheet.term_id, sheet.class_name, sheet.section)?.status === 'published') {
+    return response.status(423).json({ error: 'These term results are published and locked.' })
+  }
+  if (sheet.status === 'submitted') return response.status(409).json({ error: 'These results have already been submitted.' })
+  const settings = getSmsSettings(invite.school_id)
+  const students = smsClassStudents(invite.school_id, sheet.class_name, sheet.section)
+  const entries = rows(`SELECT student_id AS studentId, component_scores AS componentScores, status
+    FROM sms_result_entries WHERE school_id = ? AND sheet_id = ?`, [invite.school_id, sheet.id])
+  const byStudent = new Map(entries.map((entry) => [entry.studentId, entry]))
+  const incomplete = students.find((student) => {
+    const entry = byStudent.get(student.id)
+    if (!entry || !['scored', 'absent', 'exempt'].includes(entry.status)) return true
+    if (entry.status !== 'scored') return false
+    let scores
+    try { scores = JSON.parse(entry.componentScores) } catch { return true }
+    return settings.scoreComponents.some((component) => scores[component.name] == null ||
+      !Number.isFinite(Number(scores[component.name])) || Number(scores[component.name]) < 0 ||
+      Number(scores[component.name]) > component.weight)
+  })
+  if (incomplete) return response.status(400).json({ error: `Complete all component scores or mark ${incomplete.surname}, ${incomplete.first_name} absent or exempt before submitting.` })
+  const now = new Date().toISOString()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    db.run(`UPDATE sms_result_sheets SET status = 'submitted', submitted_by = ?, submitted_at = ?,
+      updated_at = ? WHERE id = ? AND school_id = ?`,
+    [`invite:${invite.id}`, now, now, sheet.id, invite.school_id])
+    appendSmsResultAudit(invite.school_id, sheet.id, '', `invite:${invite.id}`, invite.teacher_name, 'submitted',
+      { status: sheet.status }, { status: 'submitted' }, now)
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  response.json({ submitted: true })
+})
+
 app.get('/api/sms/scores', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
   const schoolId = request.user.schoolId
   const className = String(request.query.className || '').trim()
@@ -1184,6 +2389,14 @@ app.put('/api/sms/scores', authenticate, requireRole('Admin', 'Teacher'), (reque
   const records = Array.isArray(request.body?.records) ? request.body.records.slice(0, 2000) : []
   if (!academicYear || !term || !className || !section || !subject || !records.length) return response.status(400).json({ error: 'Choose a class, section, subject, term, and enter at least one score.' })
   if (!canUseSmsClass(request, String(className), String(section), String(subject))) return response.status(403).json({ error: 'You are not assigned to this class and subject.' })
+  const academicTerm = rows(`SELECT t.id, t.session_id AS sessionId FROM sms_academic_terms t
+    JOIN sms_academic_sessions s ON s.id = t.session_id AND s.school_id = t.school_id
+    WHERE t.school_id = ? AND s.name = ? AND t.name = ?`,
+  [schoolId, String(academicYear), String(term)]).at(0)
+  if (academicTerm && isSmsResultScopePublished({
+    schoolId, sessionId: academicTerm.sessionId, termId: academicTerm.id,
+    className: String(className), section: String(section)
+  })) return response.status(423).json({ error: 'These term results are published and locked.' })
   if (records.some((record) => !Number.isFinite(Number(record.caScore)) || !Number.isFinite(Number(record.examScore)) ||
       Number(record.caScore) < 0 || Number(record.caScore) > 100 || Number(record.examScore) < 0 || Number(record.examScore) > 100)) {
     return response.status(400).json({ error: 'Each CA and exam score must be between 0 and 100.' })
@@ -1201,6 +2414,342 @@ app.put('/api/sms/scores', authenticate, requireRole('Admin', 'Teacher'), (reque
   response.json({ saved: records.length })
 })
 
+app.get('/api/sms/report-options', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const sessions = rows('SELECT id, name, current FROM sms_academic_sessions WHERE school_id = ? ORDER BY created_at DESC, name DESC', [schoolId])
+    .map((session) => ({
+      id: session.id, name: session.name, current: Number(session.current) === 1,
+      terms: rows(`SELECT id, name, start_date AS startDate, end_date AS endDate,
+        resumption_date AS resumptionDate, current FROM sms_academic_terms
+        WHERE school_id = ? AND session_id = ? ORDER BY start_date, created_at`,
+      [schoolId, session.id]).map((term) => ({ ...term, current: Number(term.current) === 1 }))
+    }))
+  const classes = request.user.role === 'Admin'
+    ? rows(`SELECT class_name AS className, CASE WHEN arm = '' THEN 'General' ELSE arm END AS section
+      FROM sms_classes WHERE school_id = ? ORDER BY class_name COLLATE NOCASE, arm COLLATE NOCASE`, [schoolId])
+    : rows(`SELECT class_name AS className, CASE WHEN arm = '' THEN 'General' ELSE arm END AS section
+      FROM sms_classes WHERE school_id = ? AND class_teacher_id = ? ORDER BY class_name COLLATE NOCASE, arm COLLATE NOCASE`,
+    [schoolId, request.user.id])
+  const profile = rows(`SELECT school_name AS schoolName, motto, address, phone, email,
+    principal_name AS principalName, logo, principal_signature AS principalSignature, school_stamp AS schoolStamp
+    FROM sms_school_profiles WHERE school_id = ?`, [schoolId]).at(0) || {
+    schoolName: rows('SELECT name AS schoolName FROM schools WHERE id = ?', [schoolId]).at(0)?.schoolName || '',
+    motto: '', address: '', phone: '', email: '', principalName: '', logo: '', principalSignature: '', schoolStamp: ''
+  }
+  const computations = request.user.role === 'Admin'
+    ? rows(`SELECT id, session_id AS sessionId, term_id AS termId, class_name AS className, section,
+      status, override_missing AS overrideMissing, computed_at AS computedAt
+      FROM sms_computation_runs WHERE school_id = ? ORDER BY computed_at DESC`, [schoolId])
+    : rows(`SELECT r.id, r.session_id AS sessionId, r.term_id AS termId, r.class_name AS className,
+      r.section, r.status, r.override_missing AS overrideMissing, r.computed_at AS computedAt
+      FROM sms_computation_runs r JOIN sms_classes c ON c.school_id = r.school_id
+        AND c.class_name = r.class_name AND CASE WHEN c.arm = '' THEN 'General' ELSE c.arm END = r.section
+      WHERE r.school_id = ? AND c.class_teacher_id = ? ORDER BY r.computed_at DESC`, [schoolId, request.user.id])
+  response.json({
+    sessions, classes, profile, reportSettings: getSmsReportSettings(schoolId),
+    gradeBands: getSmsSettings(schoolId).gradeBands, creditBalance: creditBalance(schoolId), computations
+  })
+})
+
+app.put('/api/sms/report-settings', authenticate, requireRole('Admin'), (request, response) => {
+  const settings = normalizeSmsReportSettings(request.body)
+  if (!settings) return response.status(400).json({ error: 'Check the report-card price, comment ranges, and rating traits. Comment ranges must cover 0–100 without gaps or overlaps.' })
+  putSetting(request.user.schoolId, 'sms_report_config', JSON.stringify(settings))
+  putSetting(request.user.schoolId, 'sms_report_config_updated_at', new Date().toISOString())
+  response.json({ settings })
+})
+
+app.post('/api/sms/computations', authenticate, requireRole('Admin'), (request, response) => {
+  const body = request.body || {}
+  const sessionId = String(body.sessionId || '')
+  const termId = String(body.termId || '')
+  const className = String(body.className || '').trim()
+  const section = String(body.section || '').trim()
+  const overrideMissing = body.overrideMissing === true
+  const schoolId = request.user.schoolId
+  const context = getSmsReportContext(schoolId, sessionId, termId, className, section)
+  if (!context) return response.status(400).json({ error: 'Choose a valid session, term, class, and section.' })
+  const existing = getSmsComputationRun(schoolId, sessionId, termId, className, section)
+  if (existing?.status === 'published') return response.status(423).json({ error: 'These term results are published and locked. Unlock them before recomputing.' })
+  const calculated = calculateSmsReport(context, overrideMissing)
+  if (calculated.error) return response.status(400).json({ error: calculated.error })
+  if (calculated.missingSubjects?.length && !overrideMissing) {
+    return response.status(409).json({
+      error: 'Every subject must be submitted before computation. Review the missing subjects and their teachers, or use the administrator override.',
+      missingSubjects: calculated.missingSubjects
+    })
+  }
+  const computationId = existing?.id || crypto.randomUUID()
+  const now = new Date().toISOString()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    if (existing) {
+      db.run(`UPDATE sms_computation_runs SET status='computed', override_missing=?, missing_subjects_json=?,
+        subject_stats_json=?, computed_by=?, computed_at=?, updated_at=? WHERE id=? AND school_id=?`,
+      [overrideMissing ? 1 : 0, JSON.stringify(calculated.missingSubjects), JSON.stringify(calculated.subjectStats),
+        request.user.id, now, now, computationId, schoolId])
+      db.run('DELETE FROM sms_computed_results WHERE school_id = ? AND computation_id = ?', [schoolId, computationId])
+    } else {
+      db.run(`INSERT INTO sms_computation_runs (id, school_id, session_id, term_id, class_name, section, status,
+        override_missing, missing_subjects_json, subject_stats_json, computed_by, computed_at, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'computed', ?, ?, ?, ?, ?, ?, ?)`,
+      [computationId, schoolId, sessionId, termId, className, section, overrideMissing ? 1 : 0,
+        JSON.stringify(calculated.missingSubjects), JSON.stringify(calculated.subjectStats), request.user.id, now, now, now])
+    }
+    for (const result of calculated.results) {
+      db.run(`INSERT INTO sms_computed_results (id, school_id, computation_id, session_id, term_id, student_id,
+        class_name, section, total, average, class_position, cumulative_json, result_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [crypto.randomUUID(), schoolId, computationId, sessionId, termId, result.student.id, className, section,
+        result.total, result.average, result.classPosition,
+        JSON.stringify({ previousTerms: result.previousTerms, cumulativeAverage: result.cumulativeAverage }),
+        JSON.stringify(result), now, now])
+    }
+    db.run(`INSERT INTO sms_report_audit (id, school_id, computation_id, actor_id, actor_name, action, after_json, created_at)
+      VALUES (?, ?, ?, ?, ?, 'computed', ?, ?)`,
+    [crypto.randomUUID(), schoolId, computationId, request.user.id, request.user.name || 'Administrator',
+      JSON.stringify({ overrideMissing, missingSubjects: calculated.missingSubjects }), now])
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  response.json({
+    computationId, status: 'computed', overrideMissing, missingSubjects: calculated.missingSubjects,
+    subjectStats: calculated.subjectStats, results: calculated.results
+  })
+})
+
+app.get('/api/sms/computations/:id/cards', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
+  const computation = rows('SELECT * FROM sms_computation_runs WHERE id = ? AND school_id = ?',
+    [request.params.id, request.user.schoolId]).at(0)
+  if (!computation) return response.status(404).json({ error: 'Computed results not found.' })
+  if (!canManageSmsReports(request, computation.class_name, computation.section)) {
+    return response.status(403).json({ error: 'Only the class teacher or an administrator can access these report cards.' })
+  }
+  response.json(getSmsComputationCards(request.user.schoolId, computation))
+})
+
+app.put('/api/sms/report-details', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
+  const body = request.body || {}
+  const schoolId = request.user.schoolId
+  const computation = rows('SELECT * FROM sms_computation_runs WHERE id = ? AND school_id = ?',
+    [String(body.computationId || ''), schoolId]).at(0)
+  if (!computation) return response.status(404).json({ error: 'Computed results not found.' })
+  if (!canManageSmsReports(request, computation.class_name, computation.section)) {
+    return response.status(403).json({ error: 'Only the class teacher or an administrator can edit report details.' })
+  }
+  if (request.user.role === 'Teacher' && Object.prototype.hasOwnProperty.call(body, 'principalComment')) {
+    return response.status(403).json({ error: 'Only an administrator can edit the principal comment.' })
+  }
+  const studentId = String(body.studentId || '')
+  if (!rows('SELECT id FROM sms_computed_results WHERE school_id = ? AND computation_id = ? AND student_id = ?',
+    [schoolId, computation.id, studentId]).length) {
+    return response.status(400).json({ error: 'Choose a student in this computed class.' })
+  }
+  const existing = rows('SELECT * FROM sms_report_details WHERE school_id = ? AND term_id = ? AND student_id = ?',
+    [schoolId, computation.term_id, studentId]).at(0)
+  const config = getSmsReportSettings(schoolId)
+  const teacherComment = body.teacherComment === undefined ? existing?.teacher_comment || '' : String(body.teacherComment).trim()
+  const principalComment = request.user.role === 'Teacher' ? existing?.principal_comment || ''
+    : body.principalComment === undefined ? existing?.principal_comment || '' : String(body.principalComment).trim()
+  const timesOpened = body.timesOpened === undefined ? Number(existing?.times_opened || 0) : Number(body.timesOpened)
+  const timesPresent = body.timesPresent === undefined ? Number(existing?.times_present || 0) : Number(body.timesPresent)
+  if (teacherComment.length > 1000 || principalComment.length > 1000) {
+    return response.status(400).json({ error: 'Comments must be 1,000 characters or fewer.' })
+  }
+  if (!Number.isInteger(timesOpened) || !Number.isInteger(timesPresent) || timesOpened < 0 ||
+      timesPresent < 0 || timesOpened > 300 || timesPresent > timesOpened) {
+    return response.status(400).json({ error: 'Times opened must be 0–300 and times present cannot exceed times opened.' })
+  }
+  const readRatings = (value, allowed, fallback) => {
+    const source = value === undefined ? fallback : value
+    if (!source || typeof source !== 'object' || Array.isArray(source) ||
+        Object.keys(source).some((trait) => !allowed.includes(trait))) return null
+    const ratings = {}
+    for (const trait of allowed) {
+      const rating = source[trait]
+      if (rating === undefined || rating === null || rating === '') continue
+      const numeric = Number(rating)
+      if (!Number.isInteger(numeric) || numeric < 1 || numeric > 5) return null
+      ratings[trait] = numeric
+    }
+    return ratings
+  }
+  let priorAffective = {}
+  let priorPsychomotor = {}
+  try { priorAffective = JSON.parse(existing?.affective_ratings_json || '{}') } catch { priorAffective = {} }
+  try { priorPsychomotor = JSON.parse(existing?.psychomotor_ratings_json || '{}') } catch { priorPsychomotor = {} }
+  const affectiveRatings = readRatings(body.affectiveRatings, config.affectiveTraits, priorAffective)
+  const psychomotorRatings = readRatings(body.psychomotorRatings, config.psychomotorTraits, priorPsychomotor)
+  if (!affectiveRatings || !psychomotorRatings) {
+    return response.status(400).json({ error: 'Trait ratings must use the school traits and be between 1 and 5.' })
+  }
+  const before = existing ? {
+    teacherComment: existing.teacher_comment, principalComment: existing.principal_comment,
+    timesOpened: Number(existing.times_opened), timesPresent: Number(existing.times_present),
+    affectiveRatings: priorAffective, psychomotorRatings: priorPsychomotor
+  } : null
+  const after = { teacherComment, principalComment, timesOpened, timesPresent, affectiveRatings, psychomotorRatings }
+  const now = new Date().toISOString()
+  const id = existing?.id || crypto.randomUUID()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    db.run(`INSERT INTO sms_report_details (id, school_id, computation_id, session_id, term_id, student_id,
+      class_name, section, teacher_comment, principal_comment, times_opened, times_present,
+      affective_ratings_json, psychomotor_ratings_json, updated_by, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(school_id, term_id, student_id) DO UPDATE SET computation_id=excluded.computation_id,
+        teacher_comment=excluded.teacher_comment, principal_comment=excluded.principal_comment,
+        times_opened=excluded.times_opened, times_present=excluded.times_present,
+        affective_ratings_json=excluded.affective_ratings_json, psychomotor_ratings_json=excluded.psychomotor_ratings_json,
+        updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
+    [id, schoolId, computation.id, computation.session_id, computation.term_id, studentId,
+      computation.class_name, computation.section, teacherComment, principalComment, timesOpened, timesPresent,
+      JSON.stringify(affectiveRatings), JSON.stringify(psychomotorRatings), request.user.id, now])
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      db.run(`INSERT INTO sms_report_audit (id, school_id, computation_id, student_id, actor_id, actor_name,
+        action, before_json, after_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 'details-updated', ?, ?, ?)`,
+      [crypto.randomUUID(), schoolId, computation.id, studentId, request.user.id,
+        request.user.name || 'School staff', before === null ? '' : JSON.stringify(before), JSON.stringify(after), now])
+    }
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  response.json({ details: after, updatedAt: now })
+})
+
+app.post('/api/sms/computations/:id/publish', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const computation = rows('SELECT * FROM sms_computation_runs WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
+  if (!computation) return response.status(404).json({ error: 'Computed results not found.' })
+  if (computation.status === 'published') return response.status(409).json({ error: 'These term results are already published.' })
+  const now = new Date().toISOString()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    db.run(`UPDATE sms_computation_runs SET status='published', published_by=?, published_at=?, updated_at=?
+      WHERE id=? AND school_id=?`, [request.user.id, now, now, computation.id, schoolId])
+    db.run(`INSERT INTO sms_report_audit (id, school_id, computation_id, actor_id, actor_name, action, before_json, after_json, created_at)
+      VALUES (?, ?, ?, ?, ?, 'published', ?, ?, ?)`,
+    [crypto.randomUUID(), schoolId, computation.id, request.user.id, request.user.name || 'Administrator',
+      JSON.stringify({ status: computation.status }), JSON.stringify({ status: 'published' }), now])
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  response.json({ published: true, publishedAt: now })
+})
+
+app.post('/api/sms/computations/:id/unlock', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const computation = rows('SELECT * FROM sms_computation_runs WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
+  if (!computation) return response.status(404).json({ error: 'Computed results not found.' })
+  if (computation.status !== 'published') return response.status(409).json({ error: 'Only published term results can be unlocked.' })
+  const now = new Date().toISOString()
+  db.run('BEGIN IMMEDIATE')
+  try {
+    db.run(`UPDATE sms_computation_runs SET status='computed', unlocked_by=?, unlocked_at=?, updated_at=?
+      WHERE id=? AND school_id=?`, [request.user.id, now, now, computation.id, schoolId])
+    db.run(`INSERT INTO sms_report_audit (id, school_id, computation_id, actor_id, actor_name, action, before_json, after_json, created_at)
+      VALUES (?, ?, ?, ?, ?, 'unlocked', ?, ?, ?)`,
+    [crypto.randomUUID(), schoolId, computation.id, request.user.id, request.user.name || 'Administrator',
+      JSON.stringify({ status: 'published' }), JSON.stringify({ status: 'computed' }), now])
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  response.json({ unlocked: true, unlockedAt: now })
+})
+
+app.post('/api/sms/computations/:id/report-card-quote', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const computation = rows('SELECT * FROM sms_computation_runs WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
+  if (!computation) return response.status(404).json({ error: 'Computed results not found.' })
+  const available = rows('SELECT student_id AS studentId FROM sms_computed_results WHERE school_id = ? AND computation_id = ?',
+    [schoolId, computation.id]).map((item) => item.studentId)
+  const requested = Array.isArray(request.body?.studentIds) ? request.body.studentIds.map(String) : available
+  const studentIds = [...new Set(requested)]
+  if (!studentIds.length || studentIds.length > 2000 || studentIds.some((id) => !available.includes(id))) {
+    return response.status(400).json({ error: 'Choose one or more students from this computed class.' })
+  }
+  const alreadyGenerated = new Set(rows(`SELECT student_id AS studentId FROM sms_report_card_charges
+    WHERE school_id = ? AND term_id = ? AND student_id IN (${studentIds.map(() => '?').join(',')})`,
+  [schoolId, computation.term_id, ...studentIds]).map((item) => item.studentId))
+  const price = getSmsReportSettings(schoolId).priceCreditsPerStudent
+  response.json({
+    studentIds, alreadyGenerated: studentIds.filter((id) => alreadyGenerated.has(id)),
+    creditsRequired: (studentIds.length - alreadyGenerated.size) * price,
+    priceCreditsPerStudent: price, creditBalance: creditBalance(schoolId)
+  })
+})
+
+app.post('/api/sms/computations/:id/report-cards/generate', authenticate, requireRole('Admin'), (request, response) => {
+  const schoolId = request.user.schoolId
+  const computation = rows('SELECT * FROM sms_computation_runs WHERE id = ? AND school_id = ?', [request.params.id, schoolId]).at(0)
+  if (!computation) return response.status(404).json({ error: 'Computed results not found.' })
+  const available = rows('SELECT student_id AS studentId FROM sms_computed_results WHERE school_id = ? AND computation_id = ?',
+    [schoolId, computation.id]).map((item) => item.studentId)
+  const requested = Array.isArray(request.body?.studentIds) ? request.body.studentIds.map(String) : available
+  const studentIds = [...new Set(requested)]
+  if (!studentIds.length || studentIds.length > 2000 || studentIds.some((id) => !available.includes(id))) {
+    return response.status(400).json({ error: 'Choose one or more students from this computed class.' })
+  }
+  const price = getSmsReportSettings(schoolId).priceCreditsPerStudent
+  const now = new Date().toISOString()
+  let chargedCredits = 0
+  const newlyCharged = []
+  db.run('BEGIN IMMEDIATE')
+  try {
+    const toCharge = studentIds.filter((studentId) => !rows(`SELECT id FROM sms_report_card_charges
+      WHERE school_id = ? AND term_id = ? AND student_id = ?`, [schoolId, computation.term_id, studentId]).length)
+    chargedCredits = toCharge.length * price
+    const balance = creditBalance(schoolId)
+    if (chargedCredits > balance) {
+      db.run('ROLLBACK')
+      return response.status(402).json({
+        error: `Not enough credits. This report-card generation needs ${chargedCredits} credits; the school has ${balance}.`,
+        creditsRequired: chargedCredits, creditBalance: balance
+      })
+    }
+    for (const studentId of toCharge) {
+      const reference = `sms-report-card:${computation.term_id}:${studentId}`
+      const ledgerId = crypto.randomUUID()
+      if (price > 0) db.run(`INSERT INTO credit_ledger (id, school_id, change, reason, reference, created_at)
+        VALUES (?, ?, ?, 'SMS report card generation', ?, ?)`, [ledgerId, schoolId, -price, reference, now])
+      db.run(`INSERT INTO sms_report_card_charges (id, school_id, computation_id, session_id, term_id,
+        student_id, credits, ledger_reference, ledger_id, generated_by, generated_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [crypto.randomUUID(), schoolId, computation.id, computation.session_id, computation.term_id,
+        studentId, price, reference, ledgerId, request.user.id, now, now])
+      newlyCharged.push(studentId)
+    }
+    db.run('COMMIT')
+    persist()
+  } catch (error) {
+    try { db.run('ROLLBACK') } catch { /* transaction may already be closed */ }
+    throw error
+  }
+  response.json({ generated: studentIds, newlyCharged, chargedCredits, creditBalance: creditBalance(schoolId) })
+})
+
+app.get('/api/sms/computations/:id/audit', authenticate, requireRole('Admin'), (request, response) => {
+  const computation = rows('SELECT id FROM sms_computation_runs WHERE id = ? AND school_id = ?', [request.params.id, request.user.schoolId]).at(0)
+  if (!computation) return response.status(404).json({ error: 'Computed results not found.' })
+  const audit = rows(`SELECT student_id AS studentId, actor_name AS actorName, action,
+    before_json AS beforeJson, after_json AS afterJson, created_at AS createdAt
+    FROM sms_report_audit WHERE school_id = ? AND computation_id = ? ORDER BY created_at DESC LIMIT 1000`,
+  [request.user.schoolId, computation.id])
+  response.json({ audit })
+})
+
 app.get('/api/sms/reports', authenticate, requireRole('Admin', 'Teacher'), (request, response) => {
   const schoolId = request.user.schoolId
   const className = String(request.query.className || '').trim()
@@ -1211,15 +2760,41 @@ app.get('/api/sms/reports', authenticate, requireRole('Admin', 'Teacher'), (requ
   if (!canUseSmsClass(request, className, section)) return response.status(403).json({ error: 'You are not assigned to this class.' })
   const settings = getSmsSettings(schoolId)
   const students = smsClassStudents(schoolId, className, section)
+  const academicTerm = rows(`SELECT t.id FROM sms_academic_terms t
+    JOIN sms_academic_sessions s ON s.id = t.session_id AND s.school_id = t.school_id
+    WHERE t.school_id = ? AND s.name = ? AND t.name = ?`, [schoolId, academicYear, term]).at(0)
   const reports = students.map((row) => {
     const student = studentPublic({ ...row, date_of_birth: '', admission_date: '', passport_photo: '', guardian_name: '', guardian_phone: '', guardian_address: '', created_at: '', updated_at: '' })
-    const subjects = rows(`SELECT subject, ca_score AS caScore, exam_score AS examScore FROM sms_scores
+    const legacyScores = rows(`SELECT subject, ca_score AS caScore, exam_score AS examScore FROM sms_scores
       WHERE school_id = ? AND student_id = ? AND academic_year = ? AND term = ? ORDER BY subject COLLATE NOCASE`,
-    [schoolId, row.id, academicYear, term]).map((score) => {
+    [schoolId, row.id, academicYear, term])
+    const resultScores = academicTerm ? rows(`SELECT rs.subject, re.component_scores AS componentScores, re.status
+      FROM sms_result_entries re JOIN sms_result_sheets rs ON rs.id = re.sheet_id AND rs.school_id = re.school_id
+      WHERE rs.school_id = ? AND rs.term_id = ? AND rs.class_name = ? AND rs.section = ? AND rs.status = 'submitted'
+        AND re.student_id = ? ORDER BY rs.subject COLLATE NOCASE`,
+    [schoolId, academicTerm.id, className, section, row.id]) : []
+    const resultMap = new Map(resultScores.map((score) => [score.subject, score]))
+    const legacyMap = new Map(legacyScores.map((score) => [score.subject, score]))
+    const subjects = [...new Set([...resultMap.keys(), ...legacyMap.keys()])].sort((a, b) => a.localeCompare(b)).map((subject) => {
+      const savedResult = resultMap.get(subject)
+      if (savedResult) {
+        let scoreValues = {}
+        try { scoreValues = JSON.parse(savedResult.componentScores || '{}') } catch { scoreValues = {} }
+        const components = settings.scoreComponents.map((component) => ({
+          name: component.name, score: scoreValues[component.name] ?? null, maximum: component.weight
+        }))
+        const total = savedResult.status === 'scored'
+          ? Math.round(components.reduce((sum, component) => sum + (Number(component.score) || 0), 0))
+          : null
+        const band = total === null ? null : settings.gradeBands.find((item) => total >= Number(item.minimum)) || settings.gradeBands[settings.gradeBands.length - 1]
+        return { subject, caScore: null, examScore: null, components, resultStatus: savedResult.status, total, grade: band?.grade || '', remark: band?.remark || '' }
+      }
+      const score = legacyMap.get(subject)
+      if (!score) return null
       const total = Math.round((Number(score.caScore) * settings.caWeight + Number(score.examScore) * settings.examWeight) / 100)
       const band = settings.gradeBands.find((item) => total >= Number(item.minimum)) || settings.gradeBands[settings.gradeBands.length - 1]
-      return { subject: score.subject, caScore: Number(score.caScore), examScore: Number(score.examScore), total, grade: band.grade, remark: band.remark }
-    })
+      return { subject, caScore: Number(score.caScore), examScore: Number(score.examScore), components: [], resultStatus: 'scored', total, grade: band.grade, remark: band.remark }
+    }).filter(Boolean)
     const attendanceRows = rows(`SELECT status, COUNT(*) AS count FROM sms_attendance
       WHERE school_id = ? AND student_id = ? AND academic_year = ? AND term = ?
       GROUP BY status`, [schoolId, row.id, academicYear, term])
@@ -1230,7 +2805,8 @@ app.get('/api/sms/reports', authenticate, requireRole('Admin', 'Teacher'), (requ
         attendance.schoolDays += Number(item.count)
       }
     }
-    const average = subjects.length ? Math.round(subjects.reduce((sum, item) => sum + item.total, 0) / subjects.length) : null
+    const gradedSubjects = subjects.filter((item) => item.total !== null)
+    const average = gradedSubjects.length ? Math.round(gradedSubjects.reduce((sum, item) => sum + item.total, 0) / gradedSubjects.length) : null
     const overallBand = average === null ? null : settings.gradeBands.find((item) => average >= Number(item.minimum)) || settings.gradeBands[settings.gradeBands.length - 1]
     return { student, subjects, attendance, average, overallGrade: overallBand?.grade || '' }
   })
@@ -3279,10 +4855,47 @@ app.get('/api/creator/schools/:id', creatorAuth, (request, response) => {
   const school = rows('SELECT id, name, slug, email FROM schools WHERE id = ?', [request.params.id]).at(0)
   if (!school) return response.status(404).json({ error: 'School not found.' })
   response.json({
-    school,
+    school: { ...school, smsEnabled: smsEnabled(school.id) },
     accounts: rows("SELECT id, role, name, username FROM users WHERE school_id = ? AND role != 'Student' AND deleted = 0 ORDER BY role, name", [school.id]),
     history: rows('SELECT change, reason, created_at FROM credit_ledger WHERE school_id = ? ORDER BY created_at DESC LIMIT 15', [school.id])
   })
+})
+
+app.post('/api/creator/schools/:id/sms/access', creatorAuth, (request, response) => {
+  const school = rows('SELECT id, name FROM schools WHERE id = ?', [request.params.id]).at(0)
+  if (!school) return response.status(404).json({ error: 'School not found.' })
+  if (typeof request.body?.enabled !== 'boolean') return response.status(400).json({ error: 'Choose whether SMS should be enabled or disabled.' })
+  const reason = String(request.body?.reason || '').trim().slice(0, 150)
+  if (reason.length < 3) return response.status(400).json({ error: 'Write a short reason for changing School Management access.' })
+  const enabled = request.body.enabled
+  putSetting(school.id, 'sms_enabled', enabled ? 'true' : 'false')
+  run('DELETE FROM creator_sms_sessions WHERE school_id = ?', [school.id])
+  creatorLog('sms-access', `${enabled ? 'Enabled' : 'Disabled'} School Management for ${school.name}. ${reason}`)
+  response.json({ smsEnabled: enabled })
+})
+
+app.post('/api/creator/schools/:id/sms/session', creatorAuth, (request, response) => {
+  const school = rows('SELECT id, name FROM schools WHERE id = ?', [request.params.id]).at(0)
+  if (!school) return response.status(404).json({ error: 'School not found.' })
+  const admin = rows("SELECT id FROM users WHERE school_id = ? AND role = 'Admin' AND deleted = 0 ORDER BY rowid LIMIT 1", [school.id]).at(0)
+  if (!admin) return response.status(409).json({ error: 'This school has no active admin account for SMS setup management.' })
+  const token = crypto.randomBytes(32).toString('hex')
+  const expiresAt = Date.now() + 10 * 60 * 1000
+  run('DELETE FROM creator_sms_sessions WHERE expires_at <= ?', [Date.now()])
+  run('DELETE FROM creator_sms_sessions WHERE school_id = ?', [school.id])
+  run('INSERT INTO creator_sms_sessions (token_hash, school_id, admin_user_id, expires_at) VALUES (?, ?, ?, ?)',
+    [hashToken(token), school.id, admin.id, expiresAt])
+  creatorLog('creator-sms-setup-started', `Opened limited SMS setup management for ${school.name}; access expires in 10 minutes.`)
+  response.json({ token, expiresAt })
+})
+
+app.delete('/api/creator/schools/:id/sms/session', creatorAuth, (request, response) => {
+  const school = rows('SELECT id FROM schools WHERE id = ?', [request.params.id]).at(0)
+  if (!school) return response.status(404).json({ error: 'School not found.' })
+  const token = String(request.body?.token || '')
+  if (!token) return response.status(400).json({ error: 'Creator SMS session token is required.' })
+  run('DELETE FROM creator_sms_sessions WHERE school_id = ? AND token_hash = ?', [school.id, hashToken(token)])
+  response.sendStatus(204)
 })
 
 app.post('/api/creator/schools/:id/credits', creatorAuth, (request, response) => {
@@ -3319,7 +4932,11 @@ app.post('/api/creator/schools/:id/delete', creatorAuth, (request, response) => 
     db.run('DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE school_id = ?)', [school.id])
     db.run('DELETE FROM support_tickets WHERE school_id = ?', [school.id])
     db.run('DELETE FROM school_aliases WHERE school_id = ?', [school.id])
-    for (const table of ['submissions', 'questions', 'exams', 'subject_settings', 'question_drafts', 'last_seen', 'tombstones', 'credit_ledger', 'users']) db.run(`DELETE FROM ${table} WHERE school_id = ?`, [school.id])
+    for (const table of ['submissions', 'questions', 'exams', 'subject_settings', 'question_drafts', 'last_seen', 'tombstones', 'credit_ledger',
+      'sms_attendance', 'sms_scores', 'sms_teacher_assignments', 'sms_school_profiles', 'sms_academic_terms', 'sms_academic_sessions',
+      'sms_class_subjects', 'sms_classes', 'sms_subjects', 'student_records', 'creator_sms_sessions', 'users']) {
+      db.run(`DELETE FROM ${table} WHERE school_id = ?`, [school.id])
+    }
     db.run('DELETE FROM settings WHERE key LIKE ?', [`${school.id}:%`])
     db.run('DELETE FROM schools WHERE id = ?', [school.id])
     db.run('COMMIT')
@@ -3505,9 +5122,115 @@ async function start() {
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     UNIQUE (school_id, student_id, academic_year, term, subject)
   )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_result_sheets (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, session_id TEXT NOT NULL, term_id TEXT NOT NULL,
+    class_name TEXT NOT NULL, section TEXT NOT NULL, subject TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'not_started', submitted_by TEXT NOT NULL DEFAULT '',
+    submitted_at TEXT NOT NULL DEFAULT '', unlocked_by TEXT NOT NULL DEFAULT '', unlocked_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (school_id, term_id, class_name, section, subject)
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_result_entries (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, sheet_id TEXT NOT NULL, student_id TEXT NOT NULL,
+    component_scores TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'scored',
+    updated_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (school_id, sheet_id, student_id)
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_result_audit (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, sheet_id TEXT NOT NULL, student_id TEXT NOT NULL DEFAULT '',
+    actor_id TEXT NOT NULL DEFAULT '', actor_name TEXT NOT NULL, action TEXT NOT NULL,
+    before_json TEXT NOT NULL DEFAULT '', after_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_result_invites (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, sheet_id TEXT NOT NULL, token_hash TEXT NOT NULL,
+    teacher_id TEXT NOT NULL DEFAULT '', teacher_name TEXT NOT NULL, expires_at TEXT NOT NULL,
+    revoked_at TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (token_hash)
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_computation_runs (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, session_id TEXT NOT NULL, term_id TEXT NOT NULL,
+    class_name TEXT NOT NULL, section TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'computed',
+    override_missing INTEGER NOT NULL DEFAULT 0, missing_subjects_json TEXT NOT NULL DEFAULT '[]',
+    subject_stats_json TEXT NOT NULL DEFAULT '{}', computed_by TEXT NOT NULL, computed_at TEXT NOT NULL,
+    published_by TEXT NOT NULL DEFAULT '', published_at TEXT NOT NULL DEFAULT '',
+    unlocked_by TEXT NOT NULL DEFAULT '', unlocked_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (school_id, term_id, class_name, section)
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_computed_results (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, computation_id TEXT NOT NULL, session_id TEXT NOT NULL,
+    term_id TEXT NOT NULL, student_id TEXT NOT NULL, class_name TEXT NOT NULL, section TEXT NOT NULL,
+    total REAL, average REAL, class_position INTEGER, cumulative_json TEXT NOT NULL DEFAULT '{}',
+    result_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (school_id, computation_id, student_id)
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_report_details (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, computation_id TEXT NOT NULL, session_id TEXT NOT NULL,
+    term_id TEXT NOT NULL, student_id TEXT NOT NULL, class_name TEXT NOT NULL, section TEXT NOT NULL,
+    teacher_comment TEXT NOT NULL DEFAULT '', principal_comment TEXT NOT NULL DEFAULT '',
+    times_opened INTEGER NOT NULL DEFAULT 0, times_present INTEGER NOT NULL DEFAULT 0,
+    affective_ratings_json TEXT NOT NULL DEFAULT '{}', psychomotor_ratings_json TEXT NOT NULL DEFAULT '{}',
+    updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (school_id, term_id, student_id)
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_report_audit (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, computation_id TEXT NOT NULL, student_id TEXT NOT NULL DEFAULT '',
+    actor_id TEXT NOT NULL, actor_name TEXT NOT NULL, action TEXT NOT NULL,
+    before_json TEXT NOT NULL DEFAULT '', after_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_report_card_charges (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, computation_id TEXT NOT NULL, session_id TEXT NOT NULL,
+    term_id TEXT NOT NULL, student_id TEXT NOT NULL, credits INTEGER NOT NULL,
+    ledger_reference TEXT NOT NULL, ledger_id TEXT NOT NULL, generated_by TEXT NOT NULL,
+    generated_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (school_id, term_id, student_id), UNIQUE (school_id, ledger_reference)
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_school_profiles (
+    school_id TEXT PRIMARY KEY, school_name TEXT NOT NULL, motto TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '',
+    principal_name TEXT NOT NULL DEFAULT '', logo TEXT NOT NULL DEFAULT '',
+    principal_signature TEXT NOT NULL DEFAULT '', school_stamp TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_academic_sessions (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, name TEXT NOT NULL, current INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (school_id, name)
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_academic_terms (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, session_id TEXT NOT NULL, name TEXT NOT NULL,
+    start_date TEXT NOT NULL, end_date TEXT NOT NULL, resumption_date TEXT NOT NULL DEFAULT '',
+    current INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (school_id, session_id, name)
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_classes (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, class_name TEXT NOT NULL, arm TEXT NOT NULL DEFAULT '',
+    class_teacher_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (school_id, class_name, arm)
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_subjects (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, name TEXT NOT NULL, compulsory INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (school_id, name)
+  )`)
+  db.run(`CREATE TABLE IF NOT EXISTS sms_class_subjects (
+    id TEXT PRIMARY KEY, school_id TEXT NOT NULL, class_name TEXT NOT NULL, section TEXT NOT NULL,
+    subject TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (school_id, class_name, section, subject)
+  )`)
   db.run('CREATE INDEX IF NOT EXISTS sms_assignments_teacher ON sms_teacher_assignments (school_id, teacher_id, active)')
   db.run('CREATE INDEX IF NOT EXISTS sms_attendance_class_date ON sms_attendance (school_id, class_name, section, attendance_date)')
   db.run('CREATE INDEX IF NOT EXISTS sms_scores_class_term ON sms_scores (school_id, class_name, section, academic_year, term, subject)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_result_sheets_term ON sms_result_sheets (school_id, session_id, term_id, class_name, section)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_result_entries_sheet ON sms_result_entries (school_id, sheet_id, student_id)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_result_audit_sheet ON sms_result_audit (school_id, sheet_id, created_at)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_result_invites_sheet ON sms_result_invites (school_id, sheet_id, expires_at)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_computation_runs_term ON sms_computation_runs (school_id, session_id, term_id, class_name, section)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_computed_results_run ON sms_computed_results (school_id, computation_id, student_id)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_report_details_student ON sms_report_details (school_id, term_id, student_id)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_report_audit_run ON sms_report_audit (school_id, computation_id, created_at)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_report_charges_term ON sms_report_card_charges (school_id, term_id, student_id)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_terms_session ON sms_academic_terms (school_id, session_id)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_classes_school ON sms_classes (school_id, class_name, arm)')
+  db.run('CREATE INDEX IF NOT EXISTS sms_class_subjects_class ON sms_class_subjects (school_id, class_name, section)')
   db.run('CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL)')
   db.run('CREATE TABLE IF NOT EXISTS exam_starts (exam_id TEXT NOT NULL, student_id TEXT NOT NULL, school_id TEXT NOT NULL, started_at INTEGER NOT NULL, PRIMARY KEY (exam_id, student_id))')
   db.run('CREATE TABLE IF NOT EXISTS ai_usage (user_id TEXT NOT NULL, school_id TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day))')
@@ -3603,6 +5326,7 @@ async function start() {
   db.run('CREATE TABLE IF NOT EXISTS support_tickets (id TEXT PRIMARY KEY, school_id TEXT NOT NULL, user_id TEXT NOT NULL, user_name TEXT NOT NULL, subject TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, admin_unread INTEGER NOT NULL DEFAULT 0, creator_unread INTEGER NOT NULL DEFAULT 1)')
   db.run('CREATE TABLE IF NOT EXISTS support_messages (id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL)')
   db.run('CREATE TABLE IF NOT EXISTS creator_sessions (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)')
+  db.run('CREATE TABLE IF NOT EXISTS creator_sms_sessions (token_hash TEXT PRIMARY KEY, school_id TEXT NOT NULL, admin_user_id TEXT NOT NULL, expires_at INTEGER NOT NULL)')
   db.run('CREATE TABLE IF NOT EXISTS creator_log (id TEXT PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL, details TEXT NOT NULL)')
   db.run('CREATE TABLE IF NOT EXISTS last_seen (user_id TEXT PRIMARY KEY, school_id TEXT NOT NULL, seen_at TEXT NOT NULL)')
   db.run('CREATE TABLE IF NOT EXISTS question_drafts (id TEXT PRIMARY KEY, school_id TEXT NOT NULL, user_id TEXT NOT NULL, subject TEXT NOT NULL, duration INTEGER NOT NULL DEFAULT 30, data TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (user_id, subject))')

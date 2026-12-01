@@ -181,6 +181,21 @@
 .cx-history b.plus { color: #1d6b38; }
 .cx-history b.minus { color: var(--red); }
 .cx-history small { color: var(--muted); display: block; }
+.cx-sms-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cx-sms-heading > div { display: flex; align-items: center; gap: 10px; }
+.cx-sms-control > .cx-btn { margin-top: 12px; }
+.cx-sms-editor { display: grid; gap: 12px; margin-top: 16px; }
+.cx-sms-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--g50); }
+.cx-sms-editor-head strong, .cx-sms-editor-head small { display: block; }
+.cx-sms-editor-head small { margin-top: 3px; color: var(--muted); font-size: .75rem; }
+.cx-sms-editor .sms-setup-sections { gap: 10px; }
+.cx-sms-editor .form-panel, .cx-sms-editor .panel { padding: 15px; }
+.cx-sms-editor .form-grid { grid-template-columns: 1fr; }
+.cx-sms-editor .wide-field { grid-column: auto; }
+.cx-sms-editor .sms-term-row { align-items: flex-start; flex-direction: column; }
+.cx-sms-editor .sms-grade-list .sms-editor-row,
+.cx-sms-editor .sms-editor-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cx-sms-editor .sms-setup-two-col { grid-template-columns: 1fr; }
 .cx-danger { margin: 20px 22px 28px; border: 1px solid #efc4c0; border-radius: 16px; background: #fff8f7; }
 .cx-danger summary { cursor: pointer; padding: 14px 18px; font-weight: 700; color: var(--red); list-style: none; }
 .cx-danger summary::-webkit-details-marker { display: none; }

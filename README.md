@@ -2,7 +2,9 @@
 
 ## JAMB, WAEC and NECO preparation platform
 
-Open `/sms` for the School Management System and sign in with an existing school administrator or teacher account. Admins can manage student records, set academic years, terms and grading rules, and assign teachers to classes and subjects. Admins and assigned teachers can record daily attendance and assessment scores, generate and print term report cards, and use the school-scoped database with local-network synchronization. Student records include generated admission numbers, CSV import with preview and row-level errors, and Excel export.
+Open `/sms` for the School Management System and sign in with an existing school administrator or teacher account. Admins can manage student records, school profile, academic sessions and terms, classes, subjects, teacher assignments, and grading rules. Admins and assigned teachers can record daily attendance and component-based term results; result entry autosaves drafts, supports CSV templates with a validation preview, and locks submitted sheets until an admin unlocks them. Admins can issue expiring, revocable links restricted to one subject sheet for guest teachers.
+
+The Report Cards area computes totals, grades, subject statistics, tied class positions, and available cumulative averages from submitted results. Missing subjects and their assigned teachers are listed before computation; an administrator may explicitly override, and absent or exempt students are excluded from averages and rankings. Class teachers and administrators can add comments, attendance counts, and affective/psychomotor ratings. Report cards use the saved school branding and can be previewed for free, then printed or saved as PDF. The administrator sets the per-student, per-term credit price; a student is charged only once per term, including when a report card is regenerated. Publishing locks the term’s scores until an administrator unlocks them, and changes are audited. SMS records are school-scoped and synchronize on the school’s local network for offline Windows use. Student records include generated admission numbers, CSV import with preview and row-level errors, and Excel export.
 
 Open `/prep` for the separate student preparation platform. Students create a dedicated prep account, choose JAMB, WAEC, or NECO and a subject, complete a timed practice session, and review their score and answers. Prep accounts and results are kept separate from school CBT accounts.
 
@@ -93,6 +95,12 @@ and a reduction cannot exceed the school's unspent balance. Completed offline vo
 editable after payment. The Creator can also set the price per credit for all new school purchases.
 Price changes are audited, apply to website and linked LAN checkout, and do not change payments
 that were already started.
+
+The Creator school drawer also shows School Management access and lets the owner enable or disable
+SMS for an individual school with an audited reason. **Manage SMS setup** opens the school's
+profile, sessions, classes, subjects, teacher assignments, and grading controls using a temporary
+setup-only session that expires after 10 minutes. SMS is enabled by default for existing schools;
+disabling it blocks school SMS and student-record API access without affecting CBT or Prep.
 
 Packaged Windows desktop apps check GitHub Releases for updates when they start. Use
 **Check for updates** in the app menu to check manually. Updates download in the

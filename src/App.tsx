@@ -26,6 +26,7 @@ import './App.css'
 import './mobile.css'
 import PasswordInput from './PasswordInput'
 import SchoolManagement from './SchoolManagement'
+import { SmsResultInvitation } from './SmsResults'
 
 type Role = 'Admin' | 'Teacher' | 'Student'
 type EntryPage = 'home' | 'login' | 'register'
@@ -347,7 +348,8 @@ function AppInner() {
     try {
       const identifier = String(values.get('identifier')).trim()
       const password = String(values.get('password') || '')
-      const result = await api<{ token: string; user: Account }>('/login', null, { method: 'POST', body: JSON.stringify({ role: loginRole, identifier, password, schoolSlug }) })
+      const product = window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms' ? 'sms' : 'cbt'
+      const result = await api<{ token: string; user: Account }>('/login', null, { method: 'POST', body: JSON.stringify({ role: loginRole, identifier, password, schoolSlug, product }) })
       if (enableBiometric && biometricAvailable) {
         try {
           await NativeBiometric.verifyIdentity({ title: 'Enable fingerprint sign-in', reason: 'Confirm your identity to enable fingerprint sign-in.' })
@@ -365,7 +367,8 @@ function AppInner() {
     try {
       await NativeBiometric.verifyIdentity({ title: 'Sign in to TIMPRIEST EDU', reason: 'Verify your fingerprint to continue.' })
       const credentials = await NativeBiometric.getCredentials({ server: biometricServer })
-      const result = await api<{ token: string; user: Account }>('/login', null, { method: 'POST', body: JSON.stringify({ role: loginRole, identifier: credentials.username, password: credentials.password, schoolSlug }) })
+      const product = window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms' ? 'sms' : 'cbt'
+      const result = await api<{ token: string; user: Account }>('/login', null, { method: 'POST', body: JSON.stringify({ role: loginRole, identifier: credentials.username, password: credentials.password, schoolSlug, product }) })
       startSession(result)
       await refresh(result.token)
     } catch (error) { setLoginError(error instanceof Error ? error.message : 'Fingerprint sign-in failed. Use your regular sign-in details.') } finally { setBiometricLoading(false) }
@@ -519,6 +522,8 @@ function AppInner() {
     )
   }
 
+  const resultInviteToken = new URLSearchParams(window.location.search).get('resultInvite')
+  if (resultInviteToken) return <SmsResultInvitation token={resultInviteToken} />
   if (showWelcome) return <WelcomeLoading name={session ? (session.role === 'Teacher' ? session.name : session.schoolName || 'YOUR SCHOOL') : ''} />
   if (!session && entryPage === 'home') return <PublicHome onSignIn={() => goToProduct('cbt')} onRegister={() => { goToProduct('cbt'); setEntryPage('register') }} onSms={() => goToProduct('sms')} onPrep={() => window.location.assign('/prep')} />
   if (!session && entryPage === 'register') return <AdminRegistration onBack={goHome} onComplete={(slug) => { if (Capacitor.isNativePlatform()) setEntryPage('login'); else window.location.assign(schoolRolePath(slug, 'admin')) }} />

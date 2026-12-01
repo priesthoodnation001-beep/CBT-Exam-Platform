@@ -6,6 +6,7 @@ import WelcomeLoading from './WelcomeLoading'
 import useMinimumWelcomeDuration from './useMinimumWelcomeDuration'
 import PrepQuestionImport from './PrepQuestionImport'
 import PasswordInput from './PasswordInput'
+import SmsSetup from './SmsSetup'
 import './creator.css'
 
 // The owner's console, at  /creator  on the website. It needs CREATOR_USERNAME and CREATOR_PASSWORD in the Railway variables.
@@ -13,7 +14,7 @@ import './creator.css'
 type School = { id: string; name: string; slug: string; email: string | null; created_at: string; credits: number; admins: number; teachers: number; students: number; exams: number; results: number }
 type Overview = { schools: School[]; totals: { schools: number; students: number; creditsHeld: number; paymentsCount: number; revenueNaira: number }; creditPriceNaira: number; prepMonthlyFeesNaira: Record<'JAMB' | 'WAEC' | 'NECO', number>; paymentsReady: boolean }
 type Payment = { reference: string; school: string; credits: number; amountNaira: number; target?: string; createdAt: string; paidAt: string | null; status: string }
-type Detail = { school: { id: string; name: string; slug: string; email: string | null }; accounts: { id: string; role: string; name: string; username: string | null }[]; history: { change: number; reason: string; created_at: string }[] }
+type Detail = { school: { id: string; name: string; slug: string; email: string | null; smsEnabled: boolean }; accounts: { id: string; role: string; name: string; username: string | null }[]; history: { change: number; reason: string; created_at: string }[] }
 type LogEntry = { at: string; action: string; details: string }
 type Tab = 'Schools' | 'Payments' | 'Support' | 'Activity' | 'Prep Questions' | 'Prep Access' | 'Prep Ambassadors'
 type PrepExam = 'JAMB' | 'WAEC' | 'NECO'
@@ -85,6 +86,8 @@ export default function CreatorPage() {
   const [created, setCreated] = useState<{ name: string; slug: string; adminName: string; username: string; password: string; credits: number } | null>(null)
   const [linkDraft, setLinkDraft] = useState('')
   const [detail, setDetail] = useState<Detail | null>(null)
+  const [smsSetupToken, setSmsSetupToken] = useState<string | null>(null)
+  const [smsAccessReason, setSmsAccessReason] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(Boolean(token))
   const [query, setQuery] = useState('')
@@ -126,7 +129,7 @@ export default function CreatorPage() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const showWelcome = useMinimumWelcomeDuration(Boolean(token && !overview && busy))
 
-  const signOut = () => { sessionStorage.removeItem(TOKEN_KEY); setToken(null); setOverview(null); setDetail(null); setMobileNavOpen(false) }
+  const signOut = () => { sessionStorage.removeItem(TOKEN_KEY); setToken(null); setOverview(null); setDetail(null); setSmsSetupToken(null); setMobileNavOpen(false) }
 
   // runs an action, shows any error, and returns to sign-in if the session ran out
   const guard = async (action: () => Promise<void>) => {
@@ -151,7 +154,52 @@ export default function CreatorPage() {
 
   const openSchool = async (id: string) => {
     const result = await call<Detail>(`/schools/${id}`, token)
-    setDetail(result); setCreditChange(''); setCreditReason(''); setPasswordFor(''); setNewPassword(''); setConfirmSlug(''); setLinkDraft(result.school.slug)
+    setDetail(result); setSmsSetupToken(null); setSmsAccessReason(''); setCreditChange(''); setCreditReason(''); setPasswordFor(''); setNewPassword(''); setConfirmSlug(''); setLinkDraft(result.school.slug)
+  }
+
+  const closeSchool = () => {
+    if (detail && smsSetupToken) {
+      void call(`/schools/${detail.school.id}/sms/session`, token, { method: 'DELETE', body: JSON.stringify({ token: smsSetupToken }) })
+        .catch((error) => setMessage(error instanceof Error ? `Temporary SMS setup access will expire shortly: ${error.message}` : 'Temporary SMS setup access will expire shortly.'))
+    }
+    setSmsSetupToken(null)
+    setDetail(null)
+  }
+
+  const closeSmsSetup = () => {
+    if (!detail || !smsSetupToken) return
+    const schoolId = detail.school.id
+    const activeToken = smsSetupToken
+    setSmsSetupToken(null)
+    void call(`/schools/${schoolId}/sms/session`, token, { method: 'DELETE', body: JSON.stringify({ token: activeToken }) })
+      .then(() => setMessage('Temporary SMS setup access closed.'))
+      .catch((error) => setMessage(error instanceof Error ? `Temporary SMS setup access will expire shortly: ${error.message}` : 'Temporary SMS setup access will expire shortly.'))
+  }
+
+  const openSmsSetup = () => {
+    if (!detail) return
+    void guard(async () => {
+      const result = await call<{ token: string }>(`/schools/${detail.school.id}/sms/session`, token, { method: 'POST', body: '{}' })
+      setSmsSetupToken(result.token)
+      setMessage('SMS setup controls are open. This temporary, setup-only access expires in 10 minutes.')
+    })
+  }
+
+  const changeSmsAccess = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!detail) return
+    const enabled = !detail.school.smsEnabled
+    if (!window.confirm(`${enabled ? 'Enable' : 'Disable'} School Management for ${detail.school.name}?${enabled ? '' : ' School admins and teachers will lose access to SMS until it is re-enabled.'}`)) return
+    void guard(async () => {
+      const result = await call<{ smsEnabled: boolean }>(`/schools/${detail.school.id}/sms/access`, token, {
+        method: 'POST',
+        body: JSON.stringify({ enabled, reason: smsAccessReason })
+      })
+      setDetail((current) => current ? { ...current, school: { ...current.school, smsEnabled: result.smsEnabled } } : current)
+      setSmsSetupToken(null)
+      setSmsAccessReason('')
+      setMessage(`School Management ${result.smsEnabled ? 'enabled' : 'disabled'} for ${detail.school.name}.`)
+    })
   }
 
   useEffect(() => { if (token) void guard(loadAll) }, [token]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -276,7 +324,7 @@ export default function CreatorPage() {
     void guard(async () => {
       await call(`/schools/${detail.school.id}/delete`, token, { method: 'POST', body: JSON.stringify({ confirmSlug }) })
       setMessage(`${detail.school.name} was deleted.`)
-      setDetail(null); await loadAll()
+      setDetail(null); setSmsSetupToken(null); await loadAll()
     })
   }
 
@@ -874,12 +922,12 @@ export default function CreatorPage() {
 
       {detail && (
         <div className="cx-drawer-wrap">
-          <div className="cx-backdrop" onClick={() => setDetail(null)} />
+          <div className="cx-backdrop" onClick={closeSchool} />
           <aside className="cx-drawer" role="dialog" aria-label={`Manage ${detail.school.name}`}>
             <div className="cx-drawer-head">
               <div className="cx-avatar" style={{ background: colorFor(detail.school.id) }}>{initials(detail.school.name)}</div>
               <div><h2>{detail.school.name}</h2><p>School ID: {detail.school.slug} · {detail.school.email || 'no email'}</p></div>
-              <button className="cx-btn ghost" onClick={() => setDetail(null)} aria-label="Close"><Icon name="close" size={20} /></button>
+              <button className="cx-btn ghost" onClick={closeSchool} aria-label="Close"><Icon name="close" size={20} /></button>
             </div>
 
             <section className="cx-section">
@@ -909,6 +957,21 @@ export default function CreatorPage() {
                 <button className="cx-btn primary small" type="submit" disabled={busy || linkDraft === detail.school.slug}>Change link</button>
               </form>
               <small style={{ color: '#667a6d' }}>Small letters, numbers and dashes only. The old link keeps working, so nothing already shared breaks.</small>
+            </section>
+
+            <section className="cx-section cx-sms-control">
+              <div className="cx-sms-heading"><div><h3>School Management (SMS)</h3><span className={`cx-chip ${detail.school.smsEnabled ? 'paid' : 'abandoned'}`}>{detail.school.smsEnabled ? 'Enabled' : 'Disabled'}</span></div></div>
+              <p>Control this school's SMS access and manage its profile, academic sessions, classes, subjects, assignments, and grading setup.</p>
+              <form className="cx-form" onSubmit={changeSmsAccess}>
+                <label className="cx-field">Reason for access change<input className="cx-input" value={smsAccessReason} onChange={(event) => setSmsAccessReason(event.target.value)} minLength={3} maxLength={150} placeholder="Why access is changing" required /></label>
+                <button className={`cx-btn ${detail.school.smsEnabled ? 'danger' : 'primary'}`} type="submit" disabled={busy}>{detail.school.smsEnabled ? 'Disable SMS access' : 'Enable SMS access'}</button>
+              </form>
+              {smsSetupToken
+                ? <div className="cx-sms-editor">
+                  <div className="cx-sms-editor-head"><div><strong>SMS setup editor</strong><small>Temporary setup-only access expires in 10 minutes.</small></div><button className="cx-btn ghost small" type="button" onClick={closeSmsSetup}>Close setup</button></div>
+                  <SmsSetup token={smsSetupToken} showNotice={setMessage} />
+                </div>
+                : <button className="cx-btn primary" type="button" disabled={busy} onClick={openSmsSetup}>Manage SMS setup</button>}
             </section>
 
             <section className="cx-section">
