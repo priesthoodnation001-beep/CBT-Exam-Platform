@@ -26,6 +26,7 @@ import './App.css'
 import './mobile.css'
 import PasswordInput from './PasswordInput'
 import SchoolManagement from './SchoolManagement'
+import SmsWorkspaceShell from './SmsWorkspaceShell'
 import { SmsResultInvitation } from './SmsResults'
 
 type Role = 'Admin' | 'Teacher' | 'Student' | 'Principal'
@@ -523,6 +524,7 @@ function AppInner() {
         }}
         allowRoleSwitch={!appRole}
         onSchoolLink={(link) => goTo({ slug: cleanLink(link), role: 'Student' })}
+        onRegister={route.role === 'Admin' && window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms' ? () => { setEntryPage('register'); setLoginError('') } : undefined}
         biometric={{ available: biometricAvailable, saved: biometricSaved, enable: enableBiometric, setEnable: setEnableBiometric, loading: biometricLoading, onSignIn: loginWithBiometric }}
         product={window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms' ? 'sms' : 'cbt'}
       />
@@ -533,7 +535,17 @@ function AppInner() {
   if (resultInviteToken) return <SmsResultInvitation token={resultInviteToken} />
   if (showWelcome) return <WelcomeLoading name={session ? (session.role === 'Teacher' ? session.name : session.schoolName || 'YOUR SCHOOL') : ''} />
   if (!session && entryPage === 'home') return <PublicHome onSignIn={() => goToProduct('cbt')} onRegister={() => { goToProduct('cbt'); setEntryPage('register') }} onSms={() => goToProduct('sms')} onPrep={() => window.location.assign('/prep')} />
-  if (!session && entryPage === 'register') return <AdminRegistration onBack={goHome} onComplete={(slug) => { if (Capacitor.isNativePlatform()) setEntryPage('login'); else window.location.assign(schoolRolePath(slug, 'admin')) }} />
+  if (!session && entryPage === 'register') {
+    const smsRegistration = window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms'
+    return <AdminRegistration
+      product={smsRegistration ? 'sms' : 'cbt'}
+      onBack={smsRegistration ? () => { setEntryPage('login'); setLoginError('') } : goHome}
+      onComplete={(slug) => {
+        if (Capacitor.isNativePlatform()) setEntryPage('login')
+        else window.location.assign(smsRegistration ? '/sms/admin' : schoolRolePath(slug, 'admin'))
+      }}
+    />
+  }
   if (!session) return renderLogin()
 
   const isAdmin = session.role === 'Admin'
@@ -546,12 +558,13 @@ function AppInner() {
       return <SchoolManagement token={token} role={session.role} centre={centre} userName={session.name} onLogout={() => void logoutClicked()} menuOpen={menuOpen} onMenu={setMenuOpen} brandColor={data.brandColor} showNotice={showNotice} />
     }
     return (
-      <DashboardShell role={session.role} centre={centre} userName={session.name} items={[]} tab="School Management" onTab={() => undefined} onLogout={() => void logoutClicked()} menuOpen={menuOpen} onMenu={setMenuOpen} brandColor={data.brandColor} product="sms">
-        <section className="content-wrap">
+      <SmsWorkspaceShell role="Student" centre={centre} userName={session.name} items={[]} tab="Access" onTab={() => undefined} onLogout={() => void logoutClicked()} menuOpen={menuOpen} onMenu={setMenuOpen} brandColor={data.brandColor}>
+        <section className="sms-access-card">
           {notice && <div className="toast">✓ {notice}</div>}
-          <div className="panel"><h2>School staff access required</h2><p>Sign in with an administrator or teacher account to use the School Management System.</p></div>
+          <div><p>STAFF ACCESS ONLY</p><h1>School Management is a staff workspace</h1><span>Sign in with an administrator, teacher, or principal account to continue.</span></div>
+          <span className="sms-access-symbol" aria-hidden="true">S</span>
         </section>
-      </DashboardShell>
+      </SmsWorkspaceShell>
     )
   }
   const navItems: Tab[] = isAdmin ? ['Overview', 'Accounts', 'Teachers', 'Students', 'Schedule', 'Approvals', 'Archived', 'Results', 'Billing', 'Appearance', 'Profile'] : isTeacher ? ['Overview', 'Questions', 'My exams', 'Profile'] : isStudent ? ['Overview', 'My exams'] : []

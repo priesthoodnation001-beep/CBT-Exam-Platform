@@ -133,12 +133,13 @@ type SignInProps = {
   onSwitchRole: (role: SignInRole) => void
   allowRoleSwitch?: boolean
   onSchoolLink: (slug: string) => void
+  onRegister?: () => void
   biometric?: Biometric
   product?: 'cbt' | 'sms'
 }
 
 // One page per role, each with its own look.
-export function RoleSignIn({ role, schoolName, needSchool, schoolError, loading, error, onSubmit, onSwitchRole, allowRoleSwitch = true, onSchoolLink, biometric, product = 'cbt' }: SignInProps) {
+export function RoleSignIn({ role, schoolName, needSchool, schoolError, loading, error, onSubmit, onSwitchRole, allowRoleSwitch = true, onSchoolLink, onRegister, biometric, product = 'cbt' }: SignInProps) {
   const copy = COPY[role]
   const smsAdmin = product === 'sms' && role === 'Admin'
   const smsTeacher = product === 'sms' && role === 'Teacher'
@@ -146,6 +147,71 @@ export function RoleSignIn({ role, schoolName, needSchool, schoolError, loading,
   const [link, setLink] = useState('')
   const availableRoles = product === 'sms' ? ['Admin', 'Teacher', 'Principal'] as SignInRole[] : ['Student', 'Teacher', 'Admin'] as SignInRole[]
   const others = availableRoles.filter((item) => item !== role)
+
+  if (product === 'sms') {
+    const headline = role === 'Admin' ? 'Every school record, clearly accounted for.'
+      : role === 'Teacher' ? 'Your classes and daily records, in one place.'
+        : 'A clearer picture of school performance.'
+    const lead = role === 'Admin'
+      ? 'Enrollment, attendance, results, and report cards — together in one school workspace.'
+      : role === 'Teacher'
+        ? 'Take attendance, enter results, and follow student progress from one focused workspace.'
+        : 'Review school-wide outcomes, class comparisons, and grade trends at a glance.'
+    return <div className={`sms-auth sms-auth-${role.toLowerCase()}`}>
+      <header className="sms-auth-header">
+        <a className="sms-auth-brand" href="/sms"><img src="/logo.svg" alt="" /><span><strong>TIMPRIEST EDU</strong><small>School management</small></span></a>
+      </header>
+      <main className="sms-auth-main">
+        <section className="sms-auth-context">
+          <p>School records · made clear</p>
+          <h1>{headline}</h1>
+          <p>{lead}</p>
+          <div className="sms-auth-report" aria-hidden="true">
+            <header><span><small>TERM REPORT</small><strong>First Term · 2026/2027</strong></span><b>A</b></header>
+            <div className="sms-auth-subject"><span>Mathematics</span><strong>A</strong><i><em style={{ width: '84%' }} /></i></div>
+            <div className="sms-auth-subject"><span>English Language</span><strong>B+</strong><i><em style={{ width: '73%' }} /></i></div>
+            <div className="sms-auth-subject"><span>Basic Science</span><strong>A</strong><i><em style={{ width: '90%' }} /></i></div>
+            <footer><small>CLASS AVERAGE</small><strong>86.4%</strong></footer>
+            <span className="sms-auth-seal">✓<small>VERIFIED</small></span>
+          </div>
+        </section>
+        <section className="sms-auth-card">
+          <span className="sms-auth-role-badge"><Icon name={role} size={13} /> SCHOOL STAFF</span>
+          <h2>Welcome back!</h2>
+          <p className="sms-auth-form-intro">{schoolName ? `Sign in to manage ${schoolName}.` : 'Sign in to manage your classes, results and records.'}</p>
+          {schoolError ? <p className="sms-auth-error">{schoolError}</p> : needSchool ? (
+            <form onSubmit={(event) => { event.preventDefault(); onSchoolLink(link) }}>
+              <label>School link name<input value={link} onChange={(event) => setLink(event.target.value)} placeholder="e.g. bright-future-school" required /></label>
+              {error && <p className="sms-auth-error">{error}</p>}
+              <button className="sms-auth-submit" type="submit">Continue to sign in</button>
+            </form>
+          ) : <form onSubmit={onSubmit}>
+            <label>Username
+              <span className="sms-auth-input"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="11" r="2" /><path d="M5.5 16c.8-1.6 2-2.4 3.5-2.4s2.7.8 3.5 2.4M15 10h3M15 14h3" /></svg>
+                <input name="identifier" placeholder={`Your ${role.toLowerCase()} username`} autoComplete="username" autoFocus required /></span>
+            </label>
+            <label>Password
+              <span className="sms-auth-input"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3" /></svg>
+                <PasswordInput name="password" placeholder="Enter your password" autoComplete="current-password" required /></span>
+            </label>
+            {biometric?.available && !biometric.saved && <label className="sms-auth-biometric"><input type="checkbox" checked={biometric.enable} onChange={(event) => biometric.setEnable(event.target.checked)} />Enable fingerprint sign-in on this device</label>}
+            {error && <p className="sms-auth-error">{error}</p>}
+            <button className="sms-auth-submit" type="submit" disabled={loading}>{loading ? 'Signing in…' : 'Sign in'}</button>
+          </form>}
+          {biometric?.available && biometric.saved && <button className="sms-auth-biometric-button" type="button" onClick={biometric.onSignIn} disabled={biometric.loading}>
+            {biometric.loading ? 'Waiting for fingerprint…' : 'Sign in with fingerprint'}
+          </button>}
+          <div className="sms-auth-bottom-links">
+            {onRegister && <p>Onboarding a new school? <button type="button" onClick={onRegister}>Register here</button></p>}
+            {allowRoleSwitch && <div className="sms-auth-switch"><span>Back to sign-in options</span>
+              {others.map((other) => <button key={other} type="button" onClick={() => onSwitchRole(other)}>{other}</button>)}
+            </div>}
+          </div>
+        </section>
+      </main>
+      <footer className="sms-auth-footer"><span>© 2026 TIMPRIEST EDU. All rights reserved.</span><span>School records stay private to your campus.</span></footer>
+    </div>
+  }
 
   return (
     <div className={`si si-split si-${role.toLowerCase()}`}>
@@ -181,7 +247,7 @@ export function RoleSignIn({ role, schoolName, needSchool, schoolError, loading,
             {others.map((other) => <button key={other} type="button" onClick={() => onSwitchRole(other)}>{other} sign-in</button>)}
           </div>}
         </div>
-        <p className="si-copy">{product === 'sms' ? 'TIMPRIEST EDU · School Management System' : 'TIMPRIEST EDU · CBT Suite'}</p>
+        <p className="si-copy">TIMPRIEST EDU · CBT Suite</p>
       </div>
     </div>
   )

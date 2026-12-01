@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import DashboardShell from './DashboardShell'
+import SmsWorkspaceShell from './SmsWorkspaceShell'
 import StudentDatabase from './StudentDatabase'
 import SmsSetup, { SetupChecklist } from './SmsSetup'
 import SmsResults from './SmsResults'
@@ -116,9 +116,8 @@ export default function SchoolManagement({ token, role, centre, userName, onLogo
   </div>
 
   return (
-    <DashboardShell role={role} centre={centre} userName={userName} items={pages} tab={page} onTab={(item) => { setPage(item as Page); onMenu(false) }} onLogout={onLogout} menuOpen={menuOpen} onMenu={onMenu} brandColor={brandColor} product="sms">
-      <section className="content-wrap sms-workspace">
-        {page !== 'Dashboard' && <div className="sms-page-heading"><div><p className="eyebrow">School Management System</p><h1>{page === 'Students' ? 'Student records' : page === 'Setup' ? 'School setup' : page === 'Reports' ? 'Report cards' : page === 'Scores' ? 'Result entry' : 'Daily attendance'}</h1></div></div>}
+    <SmsWorkspaceShell role={role} centre={centre} userName={userName} items={pages} tab={page} onTab={(item) => { setPage(item as Page); onMenu(false) }} onLogout={onLogout} menuOpen={menuOpen} onMenu={onMenu} brandColor={brandColor}>
+      <section className="sms-workspace">
         {page === 'Dashboard' && <SmsDashboard token={token} role={role} showNotice={showNotice} onAction={dashboardAction} />}
         {page === 'Students' && role === 'Admin' && <SetupChecklist token={token} onOpen={() => setPage('Setup')} showNotice={showNotice} />}
         {page === 'Students' && role === 'Admin' && <StudentDatabase token={token} showNotice={showNotice} initialAction={studentAction} />}
@@ -129,6 +128,6 @@ export default function SchoolManagement({ token, role, centre, userName, onLogo
         {page === 'Scores' && role !== 'Principal' && <SmsResults token={token} role={role} showNotice={showNotice} />}
         {page === 'Reports' && role !== 'Principal' && <SmsReports token={token} role={role} showNotice={showNotice} />}
       </section>
-    </DashboardShell>
+    </SmsWorkspaceShell>
   )
 }
