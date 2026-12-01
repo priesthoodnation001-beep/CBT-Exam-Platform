@@ -1,6 +1,6 @@
 import './journey-home.css'
 
-type Props = { onSignIn: () => void; onRegister: () => void; onSms: () => void; onPrep: () => void; onHome: () => void; journey?: 'home' | 'sms' }
+type Props = { onSignIn: () => void; onRegister: () => void; onSms: () => void; onPrep: () => void }
 
 function JourneyIcon({ kind }: { kind: 'exam' | 'school' }) {
   return kind === 'exam' ? (
@@ -18,7 +18,7 @@ function JourneyIcon({ kind }: { kind: 'exam' | 'school' }) {
   )
 }
 
-export default function PublicHome({ onSignIn, onRegister, onSms, onPrep, onHome, journey = 'home' }: Props) {
+export default function PublicHome({ onSignIn, onRegister, onSms, onPrep }: Props) {
   return (
     <div className="journey-home">
       <header className="journey-nav">
@@ -29,18 +29,7 @@ export default function PublicHome({ onSignIn, onRegister, onSms, onPrep, onHome
         <button className="journey-nav-signin" type="button" onClick={onSignIn}>Sign in <span aria-hidden="true">↗</span></button>
       </header>
 
-      {journey === 'sms' ? (
-        <main className="journey-main journey-sms-main">
-          <section className="journey-sms-message">
-            <div className="journey-icon"><JourneyIcon kind="school" /></div>
-            <span className="journey-state upcoming">COMING SOON</span>
-            <p className="journey-card-label">02 / SCHOOL OPERATIONS</p>
-            <h1>School Management<br /><em>System</em></h1>
-            <p>We’re preparing a dedicated platform to support the wider work of running a school. It will join the TIMPRIEST EDU family soon.</p>
-            <button className="journey-primary" type="button" onClick={onHome}>Back to platform choices <span aria-hidden="true">→</span></button>
-          </section>
-        </main>
-      ) : <main className="journey-main">
+      <main className="journey-main">
         <section className="journey-intro">
           <span className="journey-kicker"><i /> ONE PLATFORM. THREE JOURNEYS.</span>
           <h1>Tools for every<br /><em>part of school life.</em></h1>
@@ -110,7 +99,7 @@ export default function PublicHome({ onSignIn, onRegister, onSms, onPrep, onHome
           <span>Good technology should make school life simpler.</span>
           <span className="journey-footer-brand">TIMPRIEST EDU <i /> BUILT FOR SCHOOLS</span>
         </footer>
-      </main>}
+      </main>
     </div>
   )
 }

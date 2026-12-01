@@ -18,6 +18,7 @@ type Props = {
   onMenu: (open: boolean) => void
   examMode?: boolean
   brandColor?: string
+  product?: 'cbt' | 'sms'
   children: ReactNode
 }
 
@@ -51,9 +52,10 @@ const SIDE_NOTE: Record<ShellRole, string> = {
 }
 
 // One shell per role. The pages inside it (children) are the same working screens as before.
-export default function DashboardShell({ role, centre, userName, detail, items, tab, onTab, onLogout, menuOpen, onMenu, examMode = false, brandColor = DEFAULT_SCHOOL_COLOR, children }: Props) {
+export default function DashboardShell({ role, centre, userName, detail, items, tab, onTab, onLogout, menuOpen, onMenu, examMode = false, brandColor = DEFAULT_SCHOOL_COLOR, product = 'cbt', children }: Props) {
   const [accountsExpanded, setAccountsExpanded] = useState(tab === 'Teachers' || tab === 'Students')
   const schoolTheme = { ...schoolColorStyle(brandColor) }
+  const portalName = product === 'sms' ? 'School Management System' : SIDE_NOTE[role]
 
   if (role === 'Student') {
     return (
@@ -78,8 +80,8 @@ export default function DashboardShell({ role, centre, userName, detail, items, 
   return (
     <div className={`ds ds-${role.toLowerCase()} ds-school-themed ${menuOpen ? 'open' : ''}`} style={schoolTheme}>
       <aside className="ds-side">
-        <div className="ds-brand"><img src="/logo.svg" alt="" /><div><strong>TIMPRIEST EDU</strong><small>{SIDE_NOTE[role]}</small></div></div>
-        <div className="ds-centre"><span className="ds-dot" /><div><strong>{centre}</strong><small>{role} portal</small></div></div>
+        <div className="ds-brand"><img src="/logo.svg" alt="" /><div><strong>TIMPRIEST EDU</strong><small>{portalName}</small></div></div>
+        <div className="ds-centre"><span className="ds-dot" /><div><strong>{centre}</strong><small>{product === 'sms' ? 'School workspace' : `${role} portal`}</small></div></div>
         <nav className="ds-nav" aria-label={`${role} pages`}>
           {items.map((item) => {
             const isAccountChild = role === 'Admin' && (item === 'Teachers' || item === 'Students')
@@ -128,9 +130,9 @@ export default function DashboardShell({ role, centre, userName, detail, items, 
       <div className="ds-main">
         <header className="ds-top">
           <button className="ds-burger" type="button" aria-label="Open or close the menu" onClick={() => onMenu(!menuOpen)}><Icon name="menu" size={22} /></button>
-          <div className="ds-crumb"><strong>{tab}</strong><span>{role === 'Admin' ? 'Administrator' : 'Teacher'}</span></div>
+          <div className="ds-crumb"><strong>{tab}</strong><span>{product === 'sms' ? 'School Management' : role === 'Admin' ? 'Administrator' : 'Teacher'}</span></div>
           <div className="ds-top-right">
-            <span className="ds-portal-label"><span className="ds-portal-mark" />{role} portal</span>
+            <span className="ds-portal-label"><span className="ds-portal-mark" />{product === 'sms' ? 'School Management' : `${role} portal`}</span>
             <div className="ds-top-user"><span className="ds-avatar small">{initials(userName)}</span><div><strong>{userName}</strong><small>{role}</small></div></div>
           </div>
         </header>

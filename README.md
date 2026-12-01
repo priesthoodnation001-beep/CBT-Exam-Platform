@@ -2,6 +2,8 @@
 
 ## JAMB, WAEC and NECO preparation platform
 
+Open `/sms` for the School Management System using the existing school administrator sign-in. Its Student Database supports school-scoped student records, generated admission numbers, CSV import with preview and row-level errors, and Excel export. The SMS workspace uses the existing school database and local-network synchronization.
+
 Open `/prep` for the separate student preparation platform. Students create a dedicated prep account, choose JAMB, WAEC, or NECO and a subject, complete a timed practice session, and review their score and answers. Prep accounts and results are kept separate from school CBT accounts.
 
 The platform owner manages the question bank from **Creator → Prep Questions**. Download the CSV template there and upload questions with these required columns:

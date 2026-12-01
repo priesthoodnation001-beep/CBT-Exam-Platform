@@ -891,13 +891,17 @@ function cleanStudentBody(body, schoolId) {
   const guardianName = String(body.guardianName || '').trim()
   const guardianPhone = String(body.guardianPhone || '').trim()
   const guardianAddress = String(body.guardianAddress || '').trim()
-  const status = ['active', 'graduated', 'transferred', 'withdrawn'].includes(body.status) ? body.status : 'active'
+  const status = String(body.status || 'active').trim().toLowerCase()
   const passportPhoto = String(body.passportPhoto || '').trim()
   if (!surname || !firstName || !gender || !className || !section) {
     return { error: 'Surname, first name, gender, class and section are required.' }
   }
   if (!['Male', 'Female', 'Other'].includes(gender)) return { error: 'Choose a valid gender.' }
+  if (!['active', 'graduated', 'transferred', 'withdrawn'].includes(status)) return { error: 'Choose a valid student status.' }
   if (passportPhoto && passportPhoto.length > 500000) return { error: 'Passport photo is too large.' }
+  if (passportPhoto && !(/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(passportPhoto) || /^https?:\/\/\S+$/i.test(passportPhoto))) {
+    return { error: 'Passport photo must be a JPEG, PNG, WebP image, or HTTP(S) URL.' }
+  }
   return { value: { surname, firstName, otherNames, gender, dateOfBirth, admissionNumber, className, section, admissionDate, passportPhoto, guardianName, guardianPhone, guardianAddress, status } }
 }
 

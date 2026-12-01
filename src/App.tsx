@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { NativeBiometric } from '@capgo/capacitor-native-biometric'
@@ -28,8 +28,8 @@ import PasswordInput from './PasswordInput'
 import StudentDatabase from './StudentDatabase'
 
 type Role = 'Admin' | 'Teacher' | 'Student'
-type EntryPage = 'home' | 'login' | 'register' | 'sms'
-type Tab = 'Overview' | 'Accounts' | 'Teachers' | 'Students' | 'Student Database' | 'Schedule' | 'Approvals' | 'Archived' | 'Questions' | 'My exams' | 'Results' | 'Billing' | 'Appearance' | 'Profile'
+type EntryPage = 'home' | 'login' | 'register'
+type Tab = 'Overview' | 'Accounts' | 'Teachers' | 'Students' | 'Schedule' | 'Approvals' | 'Archived' | 'Questions' | 'My exams' | 'Results' | 'Billing' | 'Appearance' | 'Profile'
 const roleValue = (value: string | null | undefined): Role | null => value?.toLowerCase() === 'admin' ? 'Admin' : value?.toLowerCase() === 'teacher' ? 'Teacher' : value?.toLowerCase() === 'student' ? 'Student' : null
 const appRole: Role | null = roleValue(new URLSearchParams(window.location.search).get('appRole')) || roleValue(import.meta.env.VITE_APP_ROLE)
 type Account = { id: string; role: Role; name: string; username?: string; studentId?: string; classSection?: string; schoolName?: string; schoolSlug?: string }
@@ -129,7 +129,9 @@ function AppInner() {
   const [data, setData] = useState<Data>(emptyData)
   const [loginRole, setLoginRole] = useState<Role>(route.role || appRole || 'Admin')
   const [loginError, setLoginError] = useState('')
-  const [tab, setTab] = useState<Tab>(() => new URLSearchParams(window.location.search).has('reference') ? 'Billing' : 'Overview')
+  const [tab, setTab] = useState<Tab>(() => new URLSearchParams(window.location.search).has('reference')
+    ? 'Billing'
+    : 'Overview')
   const [notice, setNotice] = useState('')
   const lastReviewStatuses = useRef<Map<string, { status: string; rejection_reason?: string; review_comment?: string }> | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -185,7 +187,7 @@ function AppInner() {
 
   function goToProduct(product: 'cbt' | 'sms') {
     setRoute(product === 'sms' ? { slug: '', role: 'Admin' } : { slug: '', role: null })
-    setEntryPage(product === 'cbt' ? 'login' : 'login')
+    setEntryPage('login')
     setLoginError('')
     if (!Capacitor.isNativePlatform()) window.history.pushState(null, '', preserveAppRole(`/${product}`))
   }
@@ -290,7 +292,7 @@ function AppInner() {
     const interval = window.setInterval(() => void syncData(), 15000)
     return () => window.clearInterval(interval)
   }, [token, activeExam])
-  const showNotice = (message: string) => { setNotice(message); window.setTimeout(() => setNotice(''), 3000) }
+  const showNotice = useCallback((message: string) => { setNotice(message); window.setTimeout(() => setNotice(''), 3000) }, [])
   useEffect(() => {
     if (session?.role !== 'Teacher') { lastReviewStatuses.current = null; return }
     const statuses = new Map(data.subjects.map((subject) => [subject.subject, { status: subject.status, rejection_reason: subject.rejection_reason, review_comment: subject.review_comment }]))
@@ -310,7 +312,7 @@ function AppInner() {
     }
     lastReviewStatuses.current = statuses
     if (updates.length) showNotice(updates.join(' '))
-  }, [data.subjects, session?.role])
+  }, [data.subjects, session?.role, showNotice])
   // The server saves the moment the student starts, so their full time always counts from that moment.
   const beginExam = async (exam: Exam) => {
     if (data.examsOpen === false) { showNotice('Exams are unavailable because this school has run out of credits. Please tell your school admin.'); return }
@@ -333,7 +335,9 @@ function AppInner() {
 
   function startSession(result: { token: string; user: Account }) {
     saveToken(result.token)
-    setToken(result.token); setSession(result.user); setTab('Overview'); setMenuOpen(false)
+    setToken(result.token); setSession(result.user)
+    setTab('Overview')
+    setMenuOpen(false)
     showSchoolAddress(result.user.schoolSlug, result.user.role)
   }
 
@@ -506,8 +510,7 @@ function AppInner() {
   }
 
   if (showWelcome) return <WelcomeLoading name={session ? (session.role === 'Teacher' ? session.name : session.schoolName || 'YOUR SCHOOL') : ''} />
-  if (!session && entryPage === 'home') return <PublicHome onSignIn={() => goToProduct('cbt')} onRegister={() => { goToProduct('cbt'); setEntryPage('register') }} onSms={() => goToProduct('sms')} onPrep={() => window.location.assign('/prep')} onHome={goHome} />
-  if (!session && entryPage === 'sms') return <PublicHome onSignIn={() => goToProduct('cbt')} onRegister={() => { goToProduct('cbt'); setEntryPage('register') }} onSms={() => goToProduct('sms')} onPrep={() => window.location.assign('/prep')} onHome={goHome} journey="sms" />
+  if (!session && entryPage === 'home') return <PublicHome onSignIn={() => goToProduct('cbt')} onRegister={() => { goToProduct('cbt'); setEntryPage('register') }} onSms={() => goToProduct('sms')} onPrep={() => window.location.assign('/prep')} />
   if (!session && entryPage === 'register') return <AdminRegistration onBack={goHome} onComplete={(slug) => { if (Capacitor.isNativePlatform()) setEntryPage('login'); else window.location.assign(schoolRolePath(slug, 'admin')) }} />
   if (!session) return renderLogin()
 
@@ -516,9 +519,19 @@ function AppInner() {
   const isStudent = session.role === 'Student'
   const isSmsRoute = window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms'
   const centre = session.schoolName || 'Your school'
-  const navItems: Tab[] = isSmsRoute && isAdmin
-    ? ['Overview', 'Student Database', 'Accounts', 'Teachers', 'Students', 'Profile']
-    : isAdmin ? ['Overview', 'Accounts', 'Teachers', 'Students', 'Student Database', 'Schedule', 'Approvals', 'Archived', 'Results', 'Billing', 'Appearance', 'Profile'] : isTeacher ? ['Overview', 'Questions', 'My exams', 'Profile'] : ['Overview', 'My exams']
+  if (isSmsRoute) {
+    return (
+      <DashboardShell role={session.role} centre={centre} userName={session.name} items={isAdmin ? ['Student Database'] : []} tab="Student Database" onTab={() => undefined} onLogout={() => void logoutClicked()} menuOpen={menuOpen} onMenu={setMenuOpen} brandColor={data.brandColor} product="sms">
+        <section className="content-wrap">
+          {notice && <div className="toast">✓ {notice}</div>}
+          {isAdmin
+            ? <StudentDatabase token={token} showNotice={showNotice} />
+            : <div className="panel"><h2>Administrator access required</h2><p>The School Management System is available to your school administrator account.</p></div>}
+        </section>
+      </DashboardShell>
+    )
+  }
+  const navItems: Tab[] = isAdmin ? ['Overview', 'Accounts', 'Teachers', 'Students', 'Schedule', 'Approvals', 'Archived', 'Results', 'Billing', 'Appearance', 'Profile'] : isTeacher ? ['Overview', 'Questions', 'My exams', 'Profile'] : ['Overview', 'My exams']
   const examQuestions = activeExam ? data.questions.filter((question) => question.examId === activeExam.id || (!question.examId && question.subject === activeExam.subject)) : []
 
   return (
@@ -531,9 +544,9 @@ function AppInner() {
           : <>
             <div className="intro">
               <div>
-                <p className="eyebrow">{isSmsRoute ? 'School Management System' : isAdmin ? 'Administrator console' : isTeacher ? 'Teacher workspace' : 'Student portal'}</p>
+                <p className="eyebrow">{isAdmin ? 'Administrator console' : isTeacher ? 'Teacher workspace' : 'Student portal'}</p>
                 <h1>{isAdmin ? `${greeting()}, ${session.name.split(' ')[0]}.` : `Welcome back, ${session.name.split(' ')[0]}.`}</h1>
-                <p className="intro-copy">{isSmsRoute ? 'Manage student records, school people, and student database operations.' : isAdmin ? 'Manage your people, exams, schedules, and published results.' : isTeacher ? 'Prepare subject questions one step at a time.' : 'Your exam schedule is ready when you are.'}</p>
+                <p className="intro-copy">{isAdmin ? 'Manage your people, exams, schedules, and published results.' : isTeacher ? 'Prepare subject questions one step at a time.' : 'Your exam schedule is ready when you are.'}</p>
               </div>
               {isAdmin && <button className="primary-button" onClick={() => { setTab('Schedule'); setShowExamForm(true) }}>+ Create exam</button>}
               {isTeacher && <button className="primary-button" onClick={() => setTab('Questions')}>+ Set questions</button>}
@@ -548,7 +561,6 @@ function AppInner() {
             </button>}
             {tab === 'Overview' && <Overview session={session} data={data} centre={centre} setTab={setTab} setActiveExam={beginExam} token={token} showNotice={showNotice} />}
             {['Accounts', 'Teachers', 'Students'].includes(tab) && isAdmin && <AccountsPanel accounts={data.users} token={token} selectedRole={tab === 'Teachers' ? 'Teacher' : tab === 'Students' ? 'Student' : null} onSelectRole={(role) => setTab(role === 'Teacher' ? 'Teachers' : 'Students')} showForm={showAccountForm} setShowForm={setShowAccountForm} addAccount={addAccount} updateAccount={updateAccount} deleteAccount={deleteAccount} refresh={refresh} showNotice={showNotice} />}
-            {tab === 'Student Database' && isAdmin && <StudentDatabase token={token} showNotice={showNotice} />}
             {tab === 'Schedule' && isAdmin && <ExamSchedule exams={data.exams} students={data.users.filter((account) => account.role === 'Student').map((account) => ({ id: account.id, name: account.name, studentId: account.studentId || '', classSection: account.classSection || '' }))} classes={Array.from(new Set(data.users.filter((account) => account.role === 'Student' && account.classSection).map((account) => account.classSection as string)))} showForm={showExamForm} setShowForm={setShowExamForm} addExam={addExam} deleteExam={deleteExam} />}
             {tab === 'Questions' && isTeacher && <SubjectQuestionWizard questions={data.questions} exams={data.exams} submissions={data.teacherSubjects} token={token} refresh={refresh} showNotice={showNotice} aiReady={data.aiReady} aiRemaining={data.aiRemaining} />}
             {tab === 'My exams' && <ExamList exams={data.exams} student={isStudent} centre={centre} start={(exam) => { beginExam(exam); setSelectedAnswers({}); setSubmitted(false) }} />}
