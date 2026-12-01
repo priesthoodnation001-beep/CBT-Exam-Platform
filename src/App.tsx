@@ -500,6 +500,7 @@ function AppInner() {
         allowRoleSwitch={!appRole}
         onSchoolLink={(link) => goTo({ slug: cleanLink(link), role: 'Student' })}
         biometric={{ available: biometricAvailable, saved: biometricSaved, enable: enableBiometric, setEnable: setEnableBiometric, loading: biometricLoading, onSignIn: loginWithBiometric }}
+        product={window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms' ? 'sms' : 'cbt'}
       />
     )
   }
@@ -513,8 +514,11 @@ function AppInner() {
   const isAdmin = session.role === 'Admin'
   const isTeacher = session.role === 'Teacher'
   const isStudent = session.role === 'Student'
+  const isSmsRoute = window.location.pathname.split('/').filter(Boolean)[0]?.toLowerCase() === 'sms'
   const centre = session.schoolName || 'Your school'
-  const navItems: Tab[] = isAdmin ? ['Overview', 'Accounts', 'Teachers', 'Students', 'Student Database', 'Schedule', 'Approvals', 'Archived', 'Results', 'Billing', 'Appearance', 'Profile'] : isTeacher ? ['Overview', 'Questions', 'My exams', 'Profile'] : ['Overview', 'My exams']
+  const navItems: Tab[] = isSmsRoute && isAdmin
+    ? ['Overview', 'Student Database', 'Accounts', 'Teachers', 'Students', 'Profile']
+    : isAdmin ? ['Overview', 'Accounts', 'Teachers', 'Students', 'Student Database', 'Schedule', 'Approvals', 'Archived', 'Results', 'Billing', 'Appearance', 'Profile'] : isTeacher ? ['Overview', 'Questions', 'My exams', 'Profile'] : ['Overview', 'My exams']
   const examQuestions = activeExam ? data.questions.filter((question) => question.examId === activeExam.id || (!question.examId && question.subject === activeExam.subject)) : []
 
   return (
@@ -527,9 +531,9 @@ function AppInner() {
           : <>
             <div className="intro">
               <div>
-                <p className="eyebrow">{isAdmin ? 'Administrator console' : isTeacher ? 'Teacher workspace' : 'Student portal'}</p>
+                <p className="eyebrow">{isSmsRoute ? 'School Management System' : isAdmin ? 'Administrator console' : isTeacher ? 'Teacher workspace' : 'Student portal'}</p>
                 <h1>{isAdmin ? `${greeting()}, ${session.name.split(' ')[0]}.` : `Welcome back, ${session.name.split(' ')[0]}.`}</h1>
-                <p className="intro-copy">{isAdmin ? 'Manage your people, exams, schedules, and published results.' : isTeacher ? 'Prepare subject questions one step at a time.' : 'Your exam schedule is ready when you are.'}</p>
+                <p className="intro-copy">{isSmsRoute ? 'Manage student records, school people, and student database operations.' : isAdmin ? 'Manage your people, exams, schedules, and published results.' : isTeacher ? 'Prepare subject questions one step at a time.' : 'Your exam schedule is ready when you are.'}</p>
               </div>
               {isAdmin && <button className="primary-button" onClick={() => { setTab('Schedule'); setShowExamForm(true) }}>+ Create exam</button>}
               {isTeacher && <button className="primary-button" onClick={() => setTab('Questions')}>+ Set questions</button>}

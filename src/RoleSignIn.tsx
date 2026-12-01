@@ -56,17 +56,18 @@ const DETAIL: Record<SignInRole, string> = {
   Admin: 'Manage the school'
 }
 
-function Art({ role, schoolName }: { role: SignInRole; schoolName?: string }) {
+function Art({ role, schoolName, product = 'cbt' }: { role: SignInRole; schoolName?: string; product?: 'cbt' | 'sms' }) {
   const copy = COPY[role]
+  const smsAdmin = product === 'sms' && role === 'Admin'
   return (
     <div className="si-art">
       <div className="si-brand"><img src="/logo.svg" alt="" /><span>TIMPRIEST EDU</span></div>
       <div className="si-art-body">
         <div className="si-art-icon"><Icon name={role} size={34} /></div>
-        <p className="si-eyebrow">{schoolName ? `${schoolName} · ${copy.eyebrow}` : copy.eyebrow}</p>
-        <h1>{copy.headline}</h1>
-        <p className="si-lead">{copy.lead}</p>
-        <ul className="si-points">{copy.points.map((point) => <li key={point}><Icon name="check" size={18} />{point}</li>)}</ul>
+        <p className="si-eyebrow">{schoolName ? `${schoolName} · ${smsAdmin ? 'School Management System' : copy.eyebrow}` : smsAdmin ? 'School Management System' : copy.eyebrow}</p>
+        <h1>{smsAdmin ? 'Manage your school records.' : copy.headline}</h1>
+        <p className="si-lead">{smsAdmin ? 'Use your existing school administrator account to manage people and student records.' : copy.lead}</p>
+        <ul className="si-points">{(smsAdmin ? ['Maintain the student database', 'Import and export student records', 'Search and manage every student status'] : copy.points).map((point) => <li key={point}><Icon name="check" size={18} />{point}</li>)}</ul>
       </div>
       <div className="si-art-foot">Secure · Separate data for every school</div>
       <span className="si-orb one" /><span className="si-orb two" />
@@ -111,21 +112,23 @@ type SignInProps = {
   allowRoleSwitch?: boolean
   onSchoolLink: (slug: string) => void
   biometric?: Biometric
+  product?: 'cbt' | 'sms'
 }
 
 // One page per role, each with its own look.
-export function RoleSignIn({ role, schoolName, needSchool, schoolError, loading, error, onSubmit, onSwitchRole, allowRoleSwitch = true, onSchoolLink, biometric }: SignInProps) {
+export function RoleSignIn({ role, schoolName, needSchool, schoolError, loading, error, onSubmit, onSwitchRole, allowRoleSwitch = true, onSchoolLink, biometric, product = 'cbt' }: SignInProps) {
   const copy = COPY[role]
+  const smsAdmin = product === 'sms' && role === 'Admin'
   const [link, setLink] = useState('')
   const others = (['Student', 'Teacher', 'Admin'] as SignInRole[]).filter((item) => item !== role)
 
   return (
     <div className={`si si-split si-${role.toLowerCase()}`}>
-      <Art role={role} schoolName={schoolName} />
+      <Art role={role} schoolName={schoolName} product={product} />
       <div className="si-panel">
         <div className="si-box">
           <p className="si-eyebrow dark">{schoolName || 'Welcome back'}</p>
-          <h2>{copy.title}</h2>
+          <h2>{smsAdmin ? 'SMS administrator sign-in' : copy.title}</h2>
           {schoolError ? <p className="si-error">{schoolError}</p> : needSchool ? (
             <form onSubmit={(event) => { event.preventDefault(); onSchoolLink(link) }}>
                 {error && <p className="si-error">{error}</p>}
@@ -135,7 +138,7 @@ export function RoleSignIn({ role, schoolName, needSchool, schoolError, loading,
             </form>
           ) : (
             <>
-              <p className="si-sub">{copy.sub}</p>
+              <p className="si-sub">{smsAdmin ? 'Sign in with your existing school administrator username and password.' : copy.sub}</p>
               <form onSubmit={onSubmit}>
                 <label>{role === 'Student' ? 'Student ID' : 'Username'}<input name="identifier" placeholder={role === 'Student' ? 'e.g. STUDENT-001' : `Your ${role.toLowerCase()} username`} autoComplete="username" autoFocus required /></label>
                 {role !== 'Student' && <label>Password<PasswordInput name="password" placeholder="Your password" autoComplete="current-password" required /></label>}
@@ -151,7 +154,7 @@ export function RoleSignIn({ role, schoolName, needSchool, schoolError, loading,
             {others.map((other) => <button key={other} type="button" onClick={() => onSwitchRole(other)}>{other} sign-in</button>)}
           </div>}
         </div>
-        <p className="si-copy">TIMPRIEST EDU · CBT Suite</p>
+        <p className="si-copy">{smsAdmin ? 'TIMPRIEST EDU · School Management System' : 'TIMPRIEST EDU · CBT Suite'}</p>
       </div>
     </div>
   )
